@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      12.6
+// @version      12.7
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -194,7 +194,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '12.6';
+  const WAECHTER_VERSION = '12.7';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -912,6 +912,10 @@
       n.b = b;
       if (!b.machbar) { notiere(n, '✗ ' + b.grund); continue; }
       n.stamm = istStamm(n.o);
+      if (n.nurGut && !n.stamm) { // Anschluss in andere Richtung als die Heimat: nur 🟢/🥇
+        const f = farbeVon(b, null);
+        if (b.deckung === null || (f !== 'gold' && f !== 'gruen')) { notiere(n, '✗ andere Richtung als ' + heimName() + ' – da nur 🟢/🥇 (' + (b.deckung === null ? 'ohne Preis' : Math.round(b.deckung) + ' %') + ')'); continue; }
+      }
       if (!n.stamm) { // Stammkunden immer melden
         if (b.deckung !== null && b.deckung < minDeckungFuer(b.kategorie)) {
           if (knappMoeglich(n)) n.knapp = true;
@@ -973,6 +977,10 @@
         // Schlechte Rückladung: nicht mehr verstecken, sondern melden – die Farbe geht eine Stufe runter (🟢 → 🟡, still),
         // die Meldung zeigt „↩ Rückladung … schlecht“. Entscheiden tust du.
         if (n.rueck && n.rueck.bewertung === 'schlecht' && !rueckGerettet(n) && !n.stamm && (n.b.deckung === null || n.b.deckung < einst.rueckSchlechtNurAb)) n.rueckSchlecht = true;
+      }
+      if (n.nurGut && !n.stamm) { // nach LKW-Route und Rückladungs-Check nochmal: andere Richtung nur 🟢/🥇
+        const f = farbeVon(n.b, rueckFuerFarbe(n));
+        if (n.knapp || (f !== 'gold' && f !== 'gruen')) { notiere(n, '✗ andere Richtung als ' + heimName() + ' – nach Prüfung nur ' + ((FARBEN[f] && FARBEN[f].symbol) || f) + ', da nur 🟢/🥇'); continue; }
       }
       passend.push(n);
     }
@@ -2344,6 +2352,10 @@
   // Ladungen im Umkreis des Entladeorts für den Entladetag und den Tag danach, die Richtung Heimat gehen.
   // Bewertet wird ab dem Entladeort und ab dem Ende der Entladung. Treffer kommen als normale Meldung mit 🔙.
   const KANAL_AUFTRAG = CONFIG.NTFY_KANAL + '-auftrag';
+  // Ab 12.7 (Wunsch vom 1.12.): erst unter 30 km keine eigene Suche mehr (vorher 100 km – Hamm fiel durch).
+  // Bis „Heimat-Umkreis“ (100 km): Anschlusstouren in jede Richtung. Weiter weg: Richtung Heimat wie bisher + 🟢/🥇 in andere Richtungen.
+  const OHNE_SUCHE_KM = 30;
+  const istNah = (a) => (a && a.nah != null) ? !!a.nah : kmLuft({ lat: a.lat, lon: a.lon }, heimPos()) <= (Number(einst.heimRadius) || 0);
   state.auftraege = lade('auftraege', {});
   let auftragGelesen = lade('auftragGelesen', []);
   let auftragHolenT = 0, rueckwegLaeuft = false;
@@ -2389,7 +2401,9 @@
           id: d.id, tour: String(d.tour || '').slice(0, 80), ort: String(d.ort || '').slice(0, 40), plz: String(d.plz || '').replace(/\D/g, '').slice(0, 5),
           lat: ziel.lat, lon: ziel.lon, ende: Number(d.ende) > 0 ? Number(d.ende) : (m.time || 0) * 1000, seit: (m.time || 0) * 1000, gesehen: {}, gefunden: 0,
         };
-        if (kmLuft(ziel, heimPos()) <= (Number(einst.heimRadius) || 0)) { a.aus = Date.now(); a.grundAus = 'Ziel nah an ' + heimName(); }
+        const heimKm = kmLuft(ziel, heimPos());
+        a.nah = heimKm <= (Number(einst.heimRadius) || 0);
+        if (heimKm <= OHNE_SUCHE_KM) { a.aus = Date.now(); a.grundAus = 'Ziel nah an ' + heimName(); }
         auftragMelden({ typ: 'ok', id: d.id, t: Date.now(), aus: a.aus ? a.grundAus : undefined });
       } else if (d.typ === 'aus' && state.auftraege[d.id] && !state.auftraege[d.id].aus) {
         state.auftraege[d.id].aus = (m.time || 0) * 1000 || Date.now(); state.auftraege[d.id].grundAus = 'in der App beendet';
@@ -2439,22 +2453,36 @@
     zeilen.forEach((o) => { if (o && o.publicOfferId && !o.deleted) state.gesehen[o.publicOfferId] = jetzt; });
     try { pruefeVeraltet(suchKey, zeilen, anfrage.searchFilter); } catch (e) { console.warn('[Fracht-Wächter]', e); }
     const abKm = kmLuft({ lat: a.lat, lon: a.lon }, heimPos());
+    const nah = istNah(a);
+    const pos = { lat: a.lat, lon: a.lon, name: a.ort || 'Entladeort' };
+    const startAb = Math.max(Date.now(), a.ende || 0);
+    // andere Richtung (nur bei weiten Zielen): vorab grob rechnen – nur was 🟢/🥇 werden kann, kommt in die Prüfung
+    const lohntWoandershin = (o) => {
+      try {
+        if (ausschluss(o)) return false;
+        const b = bewerte(o, pos, startAb);
+        if (!b || !b.machbar || b.deckung === null) return false;
+        const f = farbeVon(b, null);
+        return f === 'gold' || f === 'gruen';
+      } catch (e) { return false; }
+    };
     a.gesehen = a.gesehen || {};
     a.anzahl = zeilen.length;
+    a.nah = nah;
     const neue = [];
     for (const o of zeilen) {
       if (!o || !o.publicOfferId || o.deleted) continue;
       const id = o.publicOfferId, preis = o.price ? o.price.amount : null, g = a.gesehen[id];
       if (g && g.f && g.p === preis) continue;
-      if (!richtungHeim(o, abKm)) { a.gesehen[id] = { p: preis, f: 1 }; continue; }
+      const heimwaerts = nah || richtungHeim(o, abKm);
+      if (!heimwaerts && !lohntWoandershin(o)) { a.gesehen[id] = { p: preis, f: 1 }; continue; }
       if (state.aktiv[id]) { a.gesehen[id] = { p: preis, f: 1 }; continue; } // schon gemeldet (z. B. von der normalen Suche)
-      neue.push({ o: o, preisGeaendert: !!g && g.p !== preis, alterPreis: g ? g.p : null, rueckZu: a });
+      neue.push({ o: o, preisGeaendert: !!g && g.p !== preis, alterPreis: g ? g.p : null, rueckZu: a, nurGut: !heimwaerts });
       if (neue.length >= 12) break;
     }
-    a.richtung = zeilen.filter((o) => o && !o.deleted && richtungHeim(o, abKm)).length;
+    a.richtung = nah ? zeilen.filter((o) => o && !o.deleted).length : zeilen.filter((o) => o && !o.deleted && richtungHeim(o, abKm)).length;
     speichere('gesehen', state.gesehen); speichere('suchen', state.suchen);
     if (!neue.length) return;
-    const pos = { lat: a.lat, lon: a.lon, name: a.ort || 'Entladeort' };
     await pruefeUndMelde(neue, anfrage, pos, { start: a.ende, such: suchKey });
     for (const n of neue) {
       const id = n.o.publicOfferId, g = state.gruende[id];
@@ -3011,7 +3039,8 @@
 
     if (n.neuEingestellt) zeilen.push('♻️ Neu eingestellt – war schon gemeldet');
     if (n.knapp && b.preis) zeilen.unshift('🤏 Knapp: ' + Math.round(b.deckung) + ' % – Preisvorschlag ' + euro(knappVorschlag(b)) + ' (100 % = ' + euro(Math.ceil(preis100(b) / 10) * 10) + ')');
-    if (n.rueckZu) zeilen.unshift('🔙 Rückweg nach deiner Tour ' + (n.rueckZu.tour || ('nach ' + n.rueckZu.ort)) + ' · frei ab ' + wann(n.rueckZu.ende));
+    if (n.rueckZu) zeilen.unshift((n.nurGut ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') + ' (andere Richtung, nur 🟢/🥇)' : istNah(n.rueckZu) ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') : '🔙 Rückweg') +
+      ' nach deiner Tour ' + (n.rueckZu.tour || ('nach ' + n.rueckZu.ort)) + ' · frei ab ' + wann(n.rueckZu.ende));
     const titel = (n.rueckZu ? '🔙 ' : '') + (n.knapp ? '🤏 ' : '') + (n.stamm ? '🤝 ' : '') + (mk.length ? '✅ ' : '') + (n.preisGeaendert ? '🔄 ' : '') +
       (b.preis ? euro(b.preis) + ' (' + Math.round(b.deckung) + ' %)' : 'Preis abklären') +
       ' · ' + stadt(start) + ' → ' + stadt(pl[pl.length - 1]) + (b.knapp ? ' ⚠️' : '');
@@ -3489,8 +3518,9 @@
       (Number(einst.maxLadestellen) > 0 || Number(einst.maxEntladestellen) > 0 ? ' · höchstens ' + (Number(einst.maxLadestellen) || '∞') + ' Lade-/' + (Number(einst.maxEntladestellen) || '∞') + ' Entladestellen' : '')));
     box.appendChild(el('div', 'color:#666', '🥇 ab ' + einst.goldAb + ' % · 🟢 ab ' + einst.gruenAb + ' % (Tagestour inkl. Heimfahrt ab ' + einst.tagestourGruenAb + ' %) · 🟡 ab ' + einst.gelbAb + ' % · 🔴 darunter · 🔵 Preis abklären (ohne Preis)'));
     Object.keys(state.auftraege || {}).map((k) => state.auftraege[k]).filter(aktivAuftrag).forEach((a) => {
-      box.appendChild(el('div', 'color:#1f5fa8;font-weight:bold', '🔙 Rückweg-Suche ab ' + (a.ort || 'Entladeort') + (a.tour ? ' (' + a.tour + ')' : '') +
-        ' · frei ab ' + wann(a.ende) + ' · ' + (a.letzte ? (a.richtung || 0) + ' Richtung ' + heimName() + ', ' + (a.gefunden || 0) + ' gemeldet · zuletzt ' + uhrzeit(a.letzte) : 'startet gleich') +
+      box.appendChild(el('div', 'color:#1f5fa8;font-weight:bold', '🔙 Anschluss-Suche ab ' + (a.ort || 'Entladeort') + (a.tour ? ' (' + a.tour + ')' : '') +
+        (istNah(a) ? ' · jede Richtung' : ' · Richtung ' + heimName() + ' + 🟢/🥇 woandershin') +
+        ' · frei ab ' + wann(a.ende) + ' · ' + (a.letzte ? (istNah(a) ? (a.richtung || 0) + ' Angebote ab dort, ' : (a.richtung || 0) + ' Richtung ' + heimName() + ', ') + (a.gefunden || 0) + ' gemeldet · zuletzt ' + uhrzeit(a.letzte) : 'startet gleich') +
         (a.fehler ? ' · ⚠️ ' + a.fehler : '') + (imDienst() ? '' : ' · ruht außerhalb der Arbeitszeit')));
     });
     if (folgetourAktiv()) box.appendChild(el('div', 'color:#2e7d32;font-weight:bold', '✔ Folgetour-Modus: heute geladene Touren rechnen mit ' + einst.folgetourAnteil + ' % Tagessatz (' + euro(einst.fixkostenProTag * einst.folgetourAnteil / 100) + ') – bis Mitternacht'));

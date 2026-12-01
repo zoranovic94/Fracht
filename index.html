@@ -654,7 +654,7 @@ function parseMeldung(msg) {
   if (kopf.indexOf('🔄') !== -1) a.symbole.push('🔄 Preis geändert');
   if (kopf.indexOf('🤝') !== -1) a.symbole.push('🤝 Stammkunde');
   if (kopf.indexOf('✅') !== -1) a.symbole.push('✅ passt zum Auflieger');
-  if (kopf.indexOf('🔙') !== -1) { a.rueckweg = true; a.symbole.push('🔙 Rückweg'); }
+  if (kopf.indexOf('🔙') !== -1) { a.rueckweg = true; a.symbole.push('🔙 Anschluss'); }
   if (kopf.indexOf('🤏') !== -1) { a.knapp = true; a.symbole.push('🤏 knapp – nachverhandeln'); }
   { const rz = /^[^#]*#tour-[A-Za-z0-9_-]+(?:\.\d+\.\d+)?\.r([A-Za-z0-9_-]+)/.exec(String(msg.click || '').split('!i=')[0]); if (rz) a.rueckZuId = rz[1]; }
   const p = /(\d[\d.]*) € \((\d+) %\)/.exec(kopf);
@@ -738,7 +738,7 @@ function angeboteAus(ereignisse) {
 
 <script>
 (function () {
-  const APP_VERSION = '6.9.1 (27.11.)';
+  const APP_VERSION = '7.0 (1.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -1297,6 +1297,11 @@ function angeboteAus(ereignisse) {
   // ---------- 🔙 Rückweg: Tour angenommen → der Fracht-Wächter am PC sucht Rückladungen ab dem Entladeort ----------
   // Die App schreibt „an“/„aus“ in den ntfy-Kanal …-auftrag, der Wächter bestätigt mit „ok“ und meldet Treffer mit 🔙.
   const HEIM_KM = 100, HEIM_NAME = 'Duisburg'; // HEIM (Koordinaten) steht weiter unten beim Firmen-/Rückladungsteil
+  // Ab 7.0 (Wunsch vom 1.12.): eigene Suche ab dem Entladeort schon ab 30 km (vorher 100 km – Hamm fiel durch).
+  // Bis 100 km: Anschlusstouren in jede Richtung · weiter weg: Richtung Heimat + 🟢/🥇 in andere Richtungen (rechnet der Wächter ab 12.7)
+  const OHNE_SUCHE_KM = 30;
+  const heimKmVon = (x) => (x && x.heimKm != null ? x.heimKm : (x && isFinite(x.lat) ? kmLuft(x, HEIM) : 999));
+  const sucheArt = (x) => (heimKmVon(x) <= HEIM_KM ? 'in jede Richtung' : 'Richtung ' + HEIM_NAME + ' + 🟢/🥇 woandershin');
   function kmLuft(p, q) {
     const r = Math.PI / 180, dLat = (q.lat - p.lat) * r, dLon = (q.lon - p.lon) * r;
     const x = Math.sin(dLat / 2) ** 2 + Math.cos(p.lat * r) * Math.cos(q.lat * r) * Math.sin(dLon / 2) ** 2;
@@ -1355,13 +1360,13 @@ function angeboteAus(ereignisse) {
       const eltern = a.rueckZuId && auftragAktiv(auftraege[a.rueckZuId]) ? auftraege[a.rueckZuId] : null;
       if (eltern) { await auftragSenden({ typ: 'aus', id: eltern.id }); eltern.aus = Date.now(); eltern.grundAus = 'Rückladung angenommen'; }
       const heimKm = kmLuft(ziel, HEIM);
-      if (heimKm <= HEIM_KM) {
+      if (heimKm <= OHNE_SUCHE_KM) {
         auftraege[a.id] = { id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, lat: ziel.lat, lon: ziel.lon, ende: ende, seit: Date.now(), ok: 0, aus: Date.now(), grundAus: 'nah', heimKm: heimKm };
-        hinweis((eltern ? 'Rückweg-Suche ab ' + eltern.ort + ' beendet. ' : '') + (heimKm < 25 ? 'Damit geht es zurück nach Hause' : a.ziel + ' liegt nah an ' + HEIM_NAME) + ' – die nächste Tour findet deine normale Suche.');
+        hinweis((eltern ? 'Anschluss-Suche ab ' + eltern.ort + ' beendet. ' : '') + (heimKm < 25 ? 'Damit geht es zurück nach Hause' : a.ziel + ' liegt nah an ' + HEIM_NAME) + ' – die nächste Tour findet deine normale Suche.');
       } else {
         await auftragSenden({ typ: 'an', id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, plz: ziel.plz, lat: Number(ziel.lat.toFixed(4)), lon: Number(ziel.lon.toFixed(4)), ende: ende });
-        auftraege[a.id] = { id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, lat: ziel.lat, lon: ziel.lon, ende: ende, seit: Date.now(), ok: 0, aus: 0, grundAus: '' };
-        hinweis('Der Fracht-Wächter am PC sucht jetzt Rückladungen ab ' + a.ziel + ' Richtung ' + HEIM_NAME + ' (frei ab ' + wannKurz(ende) + '). Treffer kommen mit 🔙.');
+        auftraege[a.id] = { id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, lat: ziel.lat, lon: ziel.lon, ende: ende, seit: Date.now(), ok: 0, aus: 0, grundAus: '', heimKm: heimKm };
+        hinweis('Der Fracht-Wächter am PC sucht jetzt Anschlusstouren ab ' + a.ziel + ' ' + (heimKm <= HEIM_KM ? 'in jede Richtung' : 'Richtung ' + HEIM_NAME + ' – und gute (🟢/🥇) auch in andere Richtungen') + ' (frei ab ' + wannKurz(ende) + '). Treffer kommen mit 🔙.');
       }
       auftraegeMerken();
       zeigeListe(); if (offen && offen.id === a.id) oeffne(a);
@@ -1369,9 +1374,29 @@ function angeboteAus(ereignisse) {
       hinweis('Konnte den PC nicht erreichen (keine Verbindung?). Bitte nochmal versuchen.');
     } finally { rwSendet = false; }
   }
+  // Bis 6.9 wurden Ziele bis 100 km (z. B. Hamm) als „nah“ abgehakt, ohne Suche. Ab 7.0 holt die App das nach –
+  // aber erst, wenn der PC den Wächter 12.7 hat (der alte würde wieder „nah“ sagen). Nur für Aufträge, die noch laufen.
+  let nahNachholenLaeuft = false;
+  async function nahNachholen() {
+    if (nahNachholenLaeuft || !pcStand || !(Number(pcStand.v) >= 12.7) || !lies('kanal', '')) return;
+    const liste = Object.keys(auftraege).map((k) => auftraege[k]).filter((x) => x.grundAus === 'nah' && !x.nachgeholt && heimKmVon(x) > OHNE_SUCHE_KM &&
+      isFinite(Number(x.lat)) && isFinite(Number(x.lon)) && Date.now() < (Number(x.ende) || 0) + 36 * 36e5);
+    if (!liste.length) return;
+    nahNachholenLaeuft = true;
+    try {
+      for (const x of liste) {
+        try {
+          await auftragSenden({ typ: 'an', id: x.id, tour: x.tour, ort: x.ort, plz: '', lat: Number(Number(x.lat).toFixed(4)), lon: Number(Number(x.lon).toFixed(4)), ende: x.ende });
+          Object.assign(x, { nachgeholt: true, aus: 0, grundAus: '', ok: 0, seit: Date.now(), heimKm: heimKmVon(x) }); delete x.seitServer;
+          hinweis('Anschluss-Suche ab ' + x.ort + ' ist jetzt am PC gestartet (' + sucheArt(x) + '). Treffer kommen mit 🔙.');
+        } catch (e) { /* nächstes Mal */ }
+      }
+      auftraegeMerken(); zeigeListe(); if (offen) { const a = angebote.find((b) => b.id === offen.id); if (a) oeffne(a); }
+    } finally { nahNachholenLaeuft = false; }
+  }
   async function rueckwegBeenden(id) {
     const x = auftraege[id];
-    if (!x || !confirm('Rückweg-Suche ab ' + x.ort + ' beenden?')) return;
+    if (!x || !confirm('Anschluss-Suche ab ' + x.ort + ' beenden?')) return;
     try { await auftragSenden({ typ: 'aus', id: id }); } catch (e) { hinweis('Konnte den PC nicht erreichen – bitte nochmal versuchen.'); return; }
     x.aus = Date.now(); x.grundAus = 'beendet'; auftraegeMerken();
     zeigeListe(); if (offen) { const a = angebote.find((b) => b.id === offen.id); if (a) oeffne(a); }
@@ -1382,18 +1407,18 @@ function angeboteAus(ereignisse) {
     if (x && auftragAktiv(x)) {
       const st = rwStatus(x), n = gefundenFuer(x.id);
       return h('div', { class: 'rueckweg-kasten' },
-        h('div', null, h('b', { text: '🔙 Rückweg-Suche läuft' }),
-          h('span', { text: 'ab ' + x.ort + ' Richtung ' + HEIM_NAME + ' · frei ab ' + wannKurz(x.ende) + (n ? ' · ' + n + (n === 1 ? ' Rückladung' : ' Rückladungen') + ' gefunden' : '') }),
+        h('div', null, h('b', { text: '🔙 Anschluss-Suche läuft' }),
+          h('span', { text: 'ab ' + x.ort + ' ' + sucheArt(x) + ' · frei ab ' + wannKurz(x.ende) + (n ? ' · ' + n + (n === 1 ? ' Tour' : ' Touren') + ' gefunden' : '') }),
           h('span', { class: 'rw-status' + (st.warn ? ' warn' : ''), text: st.text })),
         h('button', { type: 'button', class: 'rw-aus', onclick: () => rueckwegBeenden(x.id), text: 'Beenden' }));
     }
-    if (x && x.grundAus === 'nah') return h('div', { class: 'rueckweg-kasten fertig', text: '✅ Angenommen – ' + (x.heimKm < 25 ? 'zurück nach Hause' : x.ort + ' liegt nah an ' + HEIM_NAME) + ', keine Rückweg-Suche nötig' });
-    if (x && x.aus) return h('div', { class: 'rueckweg-kasten fertig', text: '✅ Angenommen – Rückweg-Suche ' + (x.grundAus === 'Rückladung angenommen' ? 'beendet, Rückladung angenommen' : 'beendet') });
-    return h('button', { type: 'button', class: 'rw-an', onclick: () => annehmen(a) }, '✅ Angenommen – Rückweg suchen');
+    if (x && x.grundAus === 'nah') return h('div', { class: 'rueckweg-kasten fertig', text: '✅ Angenommen – ' + (heimKmVon(x) < 25 ? 'zurück nach Hause' : x.ort + ' liegt nah an ' + HEIM_NAME) + ', die nächste Tour findet deine normale Suche' });
+    if (x && x.aus) return h('div', { class: 'rueckweg-kasten fertig', text: '✅ Angenommen – Anschluss-Suche ' + (x.grundAus === 'Rückladung angenommen' ? 'beendet, Anschlusstour angenommen' : 'beendet') });
+    return h('button', { type: 'button', class: 'rw-an', onclick: () => annehmen(a) }, '✅ Angenommen – Anschlusstour suchen');
   }
   function rwSchild(a) {
     if (a.knapp) return h('span', { class: 'trend knapp', text: '🤏 ' + (a.knappVorschlag ? 'Vorschlag ' + euro(a.knappVorschlag) : 'knapp') });
-    if (a.rueckweg) return h('span', { class: 'trend rueckweg', text: '🔙 Rückweg' });
+    if (a.rueckweg) return h('span', { class: 'trend rueckweg', text: '🔙 Anschluss' });
     const x = auftraege[a.id];
     return x && (auftragAktiv(x) || x.aus) ? h('span', { class: 'trend angenommen', text: '✅ angenommen' }) : null;
   }
@@ -1760,6 +1785,7 @@ function angeboteAus(ereignisse) {
       if (pcEv) pcAus(pcEv);
       pcAktivT = teile.flat().reduce((m, e) => Math.max(m, e && (e.event === 'message' || e.event === 'message_delete') ? (e.time || 0) * 1000 : 0), 0);
       if (auftragEv) { try { auftraegeAus(auftragEv); auftraegeMerken(); } catch (e) { /* egal */ } }
+      nahNachholen();
       const heute0 = new Date(); heute0.setHours(0, 0, 0, 0);
       const vorher = new Set(angebote.map((a) => a.id)), warLive = live;
       live = true; stand = new Date();
