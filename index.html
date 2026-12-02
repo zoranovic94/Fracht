@@ -754,7 +754,7 @@ function angeboteAus(ereignisse) {
 
 <script>
 (function () {
-  const APP_VERSION = '7.4 (2.12.)';
+  const APP_VERSION = '7.5 (2.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -837,7 +837,7 @@ function angeboteAus(ereignisse) {
     alarm.appendChild(h('div', { class: 'alarm-kopf' }, liste.length === 1 ? 'Diese Tour hat geklingelt' : liste.length + ' Touren haben geklingelt',
       h('button', { type: 'button', 'aria-label': 'Schließen', text: '✕', onclick: () => { klingelIds.clear(); zeigeAlarm(); zeigeListe(); } })));
     liste.slice(0, 3).forEach((a) => alarm.appendChild(h('button', { type: 'button', class: 'alarm-tour', onclick: () => oeffne(a) },
-      (istLaLie(a) ? '🚛 Heute La-Lie · ' : istMorgenLaLie(a) ? '🌅 Morgen La-Lie · ' : '🥇 Gold · ') + a.start + ' → ' + a.ziel + '  ›',
+      (a.farbe === 'gold' ? '🥇 Gold · ' : istLaLie(a) ? '🚛 Heute La-Lie · ' : a.farbe === 'gruen' ? '🟢 Grün · ' : istMorgenLaLie(a) ? '🌅 Morgen La-Lie · ' : '') + a.start + ' → ' + a.ziel + '  ›',
       h('small', { text: (a.preis != null ? euro(a.preis) + (a.deckung != null ? ' (' + a.deckung + ' %)' : '') : 'Preis abklären') +
         (a.ladenText ? ' · Laden ' + a.ladenText : '') + (a.firma ? ' · ' + a.firma : '') }))));
   }
@@ -849,7 +849,7 @@ function angeboteAus(ereignisse) {
       if (audio.state === 'suspended') audio.resume().then(frei).catch(() => { /* egal */ });
       else frei();
       // gewählte Aufnahmen schon vorladen, damit sie sofort kommen
-      setTimeout(() => { try { tonLaden(tonArt); tonLaden(tonArtLaLie); } catch (e) { /* egal */ } }, 0);
+      setTimeout(() => { try { tonLaden(tonArt); tonLaden(tonArtLaLie); if (tonArtLeise !== 'aus') tonLaden(tonArtLeise); } catch (e) { /* egal */ } }, 0);
     } catch (e) { /* kein Ton möglich */ }
   }
   // Bildschirm anlassen, solange der Ton an ist – sonst geht das Handy aus und die App bekommt nichts mit
@@ -860,16 +860,16 @@ function angeboteAus(ereignisse) {
   // Töne zum Auswählen – mit „datei“ als Aufnahme (Ordner toene/), sonst direkt im Handy erzeugt.
   // „noten“ bei den Aufnahmen ist nur Ersatz, falls die Datei mal nicht lädt.
   const TOENE = {
-    hinweis3: { name: 'Hinweiston 3× (lang, lauter)', datei: 'toene/hinweis3.mp3', noten: [[880, 0, .3], [1175, .17, .3], [1568, .34, .32]], form: 'sine' },
-    hinweis: { name: 'Hinweiston 1× (kurz)', datei: 'toene/hinweis.mp3', noten: [[880, 0, .3], [1175, .17, .3], [1568, .34, .32]], form: 'sine' },
-    dreiklang: { name: 'Dreiklang (hell)', noten: [[880, 0, .3], [1175, .17, .3], [1568, .34, .32]], form: 'sine' },
-    doppel: { name: 'Doppel-Piep (kurz)', noten: [[1000, 0, .12], [1000, .22, .12]], form: 'square', laut: .25 },
-    glocke: { name: 'Glocke (Bronze, klingt lange nach)', datei: 'toene/glocke.mp3', noten: [[1318, 0, 1.4], [2636, 0, .9], [1976, .02, 1.1]], form: 'sine', laut: .35 },
-    gloeckchen: { name: 'Glöckchen (hell)', datei: 'toene/gloeckchen.mp3', noten: [[1568, 0, 1.4], [4250, 0, .6]], form: 'sine', laut: .35 },
-    lkw: { name: 'LKW-Signal (Aufnahme)', datei: 'toene/lkw-signal.mp3', noten: [[220, 0, .55], [277, 0, .55], [220, .75, .55], [277, .75, .55]], form: 'sawtooth', laut: .22 },
-    hupe3: { name: 'LKW-Hupe 3× kurz (tief)', datei: 'toene/hupe3.mp3', noten: [0, .36, .72].flatMap((d) => [[196, d, .24], [247, d, .24]]), form: 'sawtooth', laut: .24 },
-    hupe: { name: 'LKW-Hupe lang', datei: 'toene/hupe.mp3', noten: [[220, 0, .55], [277, 0, .55], [220, .75, .55], [277, .75, .55]], form: 'sawtooth', laut: .22 },
-    alarm: { name: 'Alarm (lang, laut)', noten: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => [i % 2 ? 900 : 1250, i * .2, .18]), form: 'square', laut: .3 }
+    hinweis3: { name: 'Hinweiston 3× (lang, lauter)', sprechNach: 5.2, datei: 'toene/hinweis3.mp3', noten: [[880, 0, .3], [1175, .17, .3], [1568, .34, .32]], form: 'sine' },
+    hinweis: { name: 'Hinweiston 1× (kurz)', sprechNach: 1.7, datei: 'toene/hinweis.mp3', noten: [[880, 0, .3], [1175, .17, .3], [1568, .34, .32]], form: 'sine' },
+    dreiklang: { name: 'Dreiklang (hell)', sprechNach: 1.1, noten: [[880, 0, .3], [1175, .17, .3], [1568, .34, .32]], form: 'sine' },
+    doppel: { name: 'Doppel-Piep (kurz)', sprechNach: .8, noten: [[1000, 0, .12], [1000, .22, .12]], form: 'square', laut: .25 },
+    glocke: { name: 'Glocke (Bronze, klingt lange nach)', sprechNach: 2.6, datei: 'toene/glocke.mp3', noten: [[1318, 0, 1.4], [2636, 0, .9], [1976, .02, 1.1]], form: 'sine', laut: .35 },
+    gloeckchen: { name: 'Glöckchen (hell)', sprechNach: 2.1, datei: 'toene/gloeckchen.mp3', noten: [[1568, 0, 1.4], [4250, 0, .6]], form: 'sine', laut: .35 },
+    lkw: { name: 'LKW-Signal (Aufnahme)', sprechNach: 3.6, datei: 'toene/lkw-signal.mp3', noten: [[220, 0, .55], [277, 0, .55], [220, .75, .55], [277, .75, .55]], form: 'sawtooth', laut: .22 },
+    hupe3: { name: 'LKW-Hupe 3× kurz (tief)', sprechNach: 2.1, datei: 'toene/hupe3.mp3', noten: [0, .36, .72].flatMap((d) => [[196, d, .24], [247, d, .24]]), form: 'sawtooth', laut: .24 },
+    hupe: { name: 'LKW-Hupe lang', sprechNach: 2, datei: 'toene/hupe.mp3', noten: [[220, 0, .55], [277, 0, .55], [220, .75, .55], [277, .75, .55]], form: 'sawtooth', laut: .22 },
+    alarm: { name: 'Alarm (lang, laut)', sprechNach: 2, noten: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => [i % 2 ? 900 : 1250, i * .2, .18]), form: 'square', laut: .3 }
   };
   const tonPuffer = {}, tonLaedt = {};
   function tonLaden(art) {
@@ -888,9 +888,11 @@ function angeboteAus(ereignisse) {
   // Einmalig umstellen: 🌅 Morgen La-Lie klingt ab 3.3 mit dem Hinweiston 3× (länger, schwerer zu überhören)
   if (lies('tonHinweis33', '') !== '1') { if (tonArt === 'hinweis' || lies('tonHinweis27', '') !== '1') { tonArt = 'hinweis3'; schreib('tonArt', tonArt); } schreib('tonHinweis27', '1'); schreib('tonHinweis33', '1'); }
   let tonArtLaLie = lies('tonArtLaLie', 'lkw'); // eigener Ton für „Heute La-Lie“-Touren
+  let tonArtLeise = lies('tonArtLeise', 'hinweis'); // 7.5: leiser Ton für 🌅 morgen La-Lie (gelb/ohne Preis) und ☀️ heute ohne Preis – 'aus' = kein Ton
+  if (tonArtLeise !== 'aus' && !TOENE[tonArtLeise]) tonArtLeise = 'hinweis';
   // Einmalig umstellen: Heute La-Lie bekommt ab 2.6 das LKW-Signal (Aufnahme)
   if (lies('tonLkw26', '') !== '1') { tonArtLaLie = 'lkw'; schreib('tonArtLaLie', tonArtLaLie); schreib('tonLkw26', '1'); }
-  function spiele(art) {
+  function spiele(art, leise) {
     if (!audio || audio.state !== 'running') return;
     const t = TOENE[art] || TOENE.dreiklang;
     if (t.datei) {
@@ -898,15 +900,15 @@ function angeboteAus(ereignisse) {
       tonLaden(art).then((b) => {
         if (b) {
           const q = audio.createBufferSource(), g = audio.createGain();
-          q.buffer = b; g.gain.value = .9; q.connect(g); g.connect(audio.destination); q.start();
-        } else if (Date.now() - start < 3000) spieleNoten(t);
+          q.buffer = b; g.gain.value = leise ? .3 : .9; q.connect(g); g.connect(audio.destination); q.start();
+        } else if (Date.now() - start < 3000) spieleNoten(t, leise);
       });
       return;
     }
-    spieleNoten(t);
+    spieleNoten(t, leise);
   }
-  function spieleNoten(t) {
-    const t0 = audio.currentTime, laut = t.laut || .4;
+  function spieleNoten(t, leise) {
+    const t0 = audio.currentTime, laut = (t.laut || .4) * (leise ? .4 : 1);
     t.noten.forEach(([f, d, dauer]) => {
       const o = audio.createOscillator(), g = audio.createGain();
       o.type = t.form; o.frequency.value = f;
@@ -916,10 +918,69 @@ function angeboteAus(ereignisse) {
       o.connect(g); g.connect(audio.destination); o.start(t0 + d); o.stop(t0 + d + dauer + 0.02);
     });
   }
-  function gong(laLie) {
-    try { if (navigator.vibrate) navigator.vibrate(laLie ? [160, 110, 160, 110, 160] : [220, 120, 220]); } catch (e) { /* egal */ }
+  // 7.5: drei Stufen – 3 = LKW-Hupe (🥇 Gold, ☀️ heute La-Lie mit Preis) · 2 = Hinweiston (nur 🟢 Grün) ·
+  // 1 = leiser Ton (🌅 morgen La-Lie gelb/ohne Preis, ☀️ heute ohne Preis) – damit man am Ton hört, ob es sich lohnt
+  const stufeVon = (a) => (a.knapp || a.wieder ? 0 : (a.farbe === 'gold' || (istLaLie(a) && a.preis != null)) ? 3 : a.farbe === 'gruen' ? 2 : (istLaLie(a) || istMorgenLaLie(a)) ? 1 : 0);
+  function gong(stufe) {
+    try { if (navigator.vibrate) navigator.vibrate(stufe === 3 ? [160, 110, 160, 110, 160] : stufe === 2 ? [220, 120, 220] : [90]); } catch (e) { /* egal */ }
     if (!tonAn) return;
-    spiele(laLie ? tonArtLaLie : tonArt);
+    if (stufe === 3) spiele(tonArtLaLie);
+    else if (stufe === 2) spiele(tonArt);
+    else if (tonArtLeise !== 'aus') spiele(tonArtLeise, true);
+  }
+  // ---------- 🗣 7.5: gute Touren vorlesen (nur wenn die App offen ist; Schalter in den Einstellungen, zuerst aus) ----------
+  // Spricht mit der Stimme des Handys (Text-in-Sprache). Bevorzugt eine deutsche Frauenstimme, ruhig gesprochen.
+  let vorlesenAn = lies('vorlesen', '0') === '1';
+  const kannSprechen = () => { try { return 'speechSynthesis' in window && typeof SpeechSynthesisUtterance === 'function'; } catch (e) { return false; } };
+  const deutscheStimmen = () => { try { return (speechSynthesis.getVoices() || []).filter((v) => /^de([-_]|$)/i.test(v.lang || '')); } catch (e) { return []; } };
+  function stimmeWaehlen() {
+    const alle = deutscheStimmen();
+    if (!alle.length) return null;
+    const fest = lies('stimme', '');
+    const gewaehlt = fest && alle.find((v) => v.name === fest);
+    if (gewaehlt) return gewaehlt;
+    const frau = /female|weiblich|frau|anna|katja|vicki|marlene|petra|helena|hedda|seraphina|amala|elke|gisela|klara|lena|louisa|maja|tanja|google deutsch|-nfh|-dea\b/i;
+    const mann = /(^|[^e])male|männlich|mann\b|conrad|stefan|killian|klaus|ralf|bernd|christoph|kasper|markus|yannick|hans|-deb\b|-deg\b/i;
+    return alle.find((v) => frau.test(v.name) && !mann.test(v.name)) || alle.find((v) => !mann.test(v.name)) || alle[0];
+  }
+  if (kannSprechen()) { try { speechSynthesis.getVoices(); speechSynthesis.addEventListener('voiceschanged', () => { /* Stimmen sind jetzt geladen */ }); } catch (e) { /* egal */ } }
+  let sprechT = null;
+  function sprich(text, nachMs) {
+    if (!kannSprechen() || !text) return;
+    clearTimeout(sprechT);
+    sprechT = setTimeout(() => {
+      try {
+        speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        const v = stimmeWaehlen();
+        if (v) u.voice = v;
+        u.lang = v && v.lang ? String(v.lang).replace('_', '-') : 'de-DE'; u.rate = 0.92; u.pitch = 1.05; u.volume = 1;
+        speechSynthesis.speak(u);
+      } catch (e) { /* dann eben ohne Ansage */ }
+    }, Math.max(0, nachMs || 0));
+  }
+  const schweig = () => { clearTimeout(sprechT); try { if (kannSprechen()) speechSynthesis.cancel(); } catch (e) { /* egal */ } };
+  const MONATE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+  // „morgen 07:00–13:00“ → „morgen 7 Uhr bis 13 Uhr“ · „04.12. 08:30–12:00“ → „4. Dezember 8 Uhr 30 bis 12 Uhr“
+  const zeitGesprochen = (t) => String(t || '')
+    .replace(/(\d{1,2})\.(\d{1,2})\.(?:\d{2,4})?/g, (m, d, mo) => Number(d) + '. ' + (MONATE[Number(mo) - 1] || '') + ' ')
+    .replace(/(\d{1,2}):(\d{2})/g, (m, h, mi) => Number(h) + ' Uhr' + (mi === '00' ? '' : ' ' + Number(mi)))
+    .replace(/\s*[–-]\s*/g, ' bis ').replace(/\s+/g, ' ').trim();
+  function ansageText(a) {
+    const art = a.farbe === 'gold' ? 'Gold-Tour' : (istLaLie(a) && a.preis != null) ? 'Heute laden und liefern' : 'Grüne Tour';
+    const teile = [art + ': ' + a.start + ' nach ' + a.ziel];
+    if (a.preis != null) teile.push(Math.round(a.preis) + ' Euro');
+    if (a.deckung != null) teile.push(a.deckung + ' Prozent');
+    if (a.ladenText && !/ohne Zeit/.test(a.ladenText)) teile.push('Laden ' + zeitGesprochen(a.ladenText));
+    return teile.join(', ') + '.';
+  }
+  // nach dem Ton: die besten zwei neuen Touren ansagen, den Rest nur zählen
+  function ansage(liste, stufe) {
+    if (!vorlesenAn || !tonAn || !kannSprechen() || !liste.length) return;
+    const gut = liste.slice().sort((x, y) => stufeVon(y) - stufeVon(x) || (y.deckung ?? -1) - (x.deckung ?? -1));
+    const text = gut.slice(0, 2).map(ansageText).join(' ') + (gut.length > 2 ? ' Und ' + (gut.length - 2 === 1 ? 'eine weitere gute Tour.' : (gut.length - 2) + ' weitere gute Touren.') : '');
+    const ton = TOENE[stufe === 3 ? tonArtLaLie : tonArt] || {};
+    sprich(text, kannTon() ? (ton.sprechNach || 2) * 1000 : 200);
   }
   function tonKnopf() {
     const k = $('ton');
@@ -932,7 +993,7 @@ function angeboteAus(ereignisse) {
   document.addEventListener('pointerdown', () => { if (tonAn) { audioFreischalten(); bildschirmAn(); } }, { passive: true });
   $('ton').addEventListener('click', () => {
     tonAn = !tonAn; schreib('ton', tonAn ? '1' : '0'); tonKnopf();
-    if (tonAn) { audioFreischalten(); bildschirmAn(); letzterHerzschlag = 0; herzschlag(); setTimeout(gong, 120); hinweis('Ton an: Solange die App offen ist, meldet sie sich bei neuen La-Lie-Touren (heute und morgen) und bei 🥇 Gold und ntfy bleibt still. Andere Touren kommen still mit NEU. Der Bildschirm bleibt dabei an.'); }
+    if (tonAn) { audioFreischalten(); bildschirmAn(); letzterHerzschlag = 0; herzschlag(); setTimeout(() => gong(2), 120); hinweis('Ton an: Solange die App offen ist, hupt sie bei 🥇 Gold und ☀️ Heute La-Lie mit Preis, klingelt bei 🟢 Grün und gibt bei La-Lie-Touren in Gelb oder ohne Preis einen leisen Ton. ntfy bleibt dabei still. Der Bildschirm bleibt an.', 7000); }
     else { if (wachHalten) wachHalten.release(); zuMelden(); hinweis('Ton aus.'); }
     tonSperreZeigen();
   });
@@ -956,7 +1017,7 @@ function angeboteAus(ereignisse) {
     herzSenden('offen');
   }
   function zuMelden() { if (offenGemeldet) { offenGemeldet = false; letzterHerzschlag = 0; herzSenden('zu'); } }
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') zuMelden(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState !== 'visible') { zuMelden(); schweig(); } });
   window.addEventListener('pagehide', zuMelden);
   setInterval(() => { if (offenGemeldet && !kannTon()) zuMelden(); herzschlag(); tonSperreZeigen(); }, 60000);
   setTimeout(herzschlag, 3000);
@@ -1309,8 +1370,11 @@ function angeboteAus(ereignisse) {
     if (!lebt) return z('aus', 'PC offline seit ' + uhrHM(zuletzt), 'Seit ' + uhrHM(zuletzt) + ' Uhr kein Lebenszeichen vom PC – aus, im Ruhezustand, kein Internet oder Chrome mit Timocom zu? Bis dahin kommen keine neuen Touren.');
     if (pcStand.abgemeldet) return z('aus', 'Timocom abgemeldet', 'Timocom ist am PC abgemeldet – es kommen keine neuen Touren. Bitte am PC wieder anmelden.');
     if (pcStand.suche === false) return z('warn', 'Timocom-Suche nicht offen', 'Am PC ist in Timocom gerade keine Frachtsuche offen. Bitte die Suche öffnen und „Automatisch aktualisieren“ einschalten.');
+    // ab Wächter 13.0: ein Tab steht auf einem alten Datum oder für einen Tag kommt keine Liste (der Wächter sucht den Tag dann selbst mit)
+    const datWarnung = pcStand.dat && pcStand.dat.t ? z('warn', 'Tab-Datum am PC prüfen', 'Am PC: ' + pcStand.dat.t + ' Bitte dort prüfen: Stimmt das Datum im Tab, ist der Tab noch offen?') : null;
     if (!pcStand.liste || pcStand.t - pcStand.liste > 5 * 60000) return z('warn', 'Timocom-Liste steht' + (pcStand.liste ? ' seit ' + uhrHM(pcStand.liste) : ''), 'Die Suchliste in Timocom aktualisiert sich am PC nicht mehr' + (pcStand.liste ? ' (zuletzt ' + uhrHM(pcStand.liste) + ' Uhr)' : '') + '. Bitte nachsehen: noch angemeldet? „Automatisch aktualisieren“ an? Tab noch offen?');
     // ab Wächter 11.3: was in der letzten Stunde geprüft und gemeldet wurde – „läuft, aber nichts Passendes dabei“
+    if (datWarnung) return datWarnung;
     const st = Array.isArray(pcStand.std) ? pcStand.std : null;
     const stunde = !st ? '' : st[0] ? ' In der letzten Stunde hat er ' + st[0] + ' neue ' + (st[0] === 1 ? 'Angebot' : 'Angebote') + ' geprüft, ' +
       (st[1] ? st[1] + ' davon gemeldet.' : 'keins davon hat gepasst.') : ' In der letzten Stunde kam kein neues Angebot in deine Listen.';
@@ -1786,15 +1850,32 @@ function angeboteAus(ereignisse) {
     tonWahl.addEventListener('change', () => { tonArt = tonWahl.value; schreib('tonArt', tonArt); audioFreischalten(); setTimeout(() => spiele(tonArt), 80); });
     const tonWahl2 = h('select', { id: 'f-ton2', style: 'flex:1' }, Object.keys(TOENE).map((k) => h('option', { value: k, selected: k === tonArtLaLie ? 'selected' : null, text: TOENE[k].name })));
     tonWahl2.addEventListener('change', () => { tonArtLaLie = tonWahl2.value; schreib('tonArtLaLie', tonArtLaLie); audioFreischalten(); setTimeout(() => spiele(tonArtLaLie), 80); });
+    const tonWahl3 = h('select', { id: 'f-ton3', style: 'flex:1' }, [h('option', { value: 'aus', selected: tonArtLeise === 'aus' ? 'selected' : null, text: 'Kein Ton' })].concat(
+      Object.keys(TOENE).map((k) => h('option', { value: k, selected: k === tonArtLeise ? 'selected' : null, text: TOENE[k].name + ' – leise' }))));
+    tonWahl3.addEventListener('change', () => { tonArtLeise = tonWahl3.value; schreib('tonArtLeise', tonArtLeise); audioFreischalten(); if (tonArtLeise !== 'aus') setTimeout(() => spiele(tonArtLeise, true), 80); });
+    const vorlesen = h('input', { type: 'checkbox', id: 'f-vorlesen', checked: vorlesenAn ? 'checked' : null, disabled: kannSprechen() ? null : 'disabled', style: 'width:22px;height:22px;margin:0;padding:0;flex:none;accent-color:#1f3a56' });
+    const probeText = 'So klingt die Ansage. Gute Touren lese ich dir vor, solange die App offen ist.';
+    vorlesen.addEventListener('change', () => { vorlesenAn = vorlesen.checked; schreib('vorlesen', vorlesenAn ? '1' : '0'); if (vorlesenAn) sprich(probeText, 100); else schweig(); });
+    const stimmen = deutscheStimmen();
+    const stimmWahl = stimmen.length > 1 ? h('select', { id: 'f-stimme', style: 'flex:1' }, [h('option', { value: '', selected: lies('stimme', '') ? null : 'selected', text: 'Automatisch (Frauenstimme)' })].concat(
+      stimmen.map((v) => h('option', { value: v.name, selected: v.name === lies('stimme', '') ? 'selected' : null, text: v.name })))) : null;
+    if (stimmWahl) stimmWahl.addEventListener('change', () => { schreib('stimme', stimmWahl.value); sprich(probeText, 100); });
     const startTon = h('input', { type: 'checkbox', id: 'f-startton', checked: lies('startton', '1') === '1' ? 'checked' : null, style: 'width:22px;height:22px;margin:0;padding:0;flex:none;accent-color:#1f3a56' });
     startTon.addEventListener('change', () => schreib('startton', startTon.checked ? '1' : '0'));
     eb.appendChild(h('div', { class: 'schleier', onclick: schliesse }));
     eb.appendChild(h('form', { class: 'blatt', onsubmit: (e) => { e.preventDefault(); schreib('kanal', kanal.value.trim()); schreib('token', token.value.trim()); schliesse(); lade(); } },
       h('h2', { text: 'Einstellungen' }),
-      h('label', { for: 'f-ton' }, 'Ton für 🟢 Grün und 🌅 Morgen La-Lie (wenn die App offen ist)',
-        h('div', { style: 'display:flex;gap:8px' }, tonWahl, h('button', { type: 'button', class: 'probe', onclick: () => { audioFreischalten(); setTimeout(() => spiele(tonWahl.value), 80); }, text: '▶ Anhören' }))),
       h('label', { for: 'f-ton2' }, 'Ton für 🥇 Gold und ☀️ Heute La-Lie mit Preis',
         h('div', { style: 'display:flex;gap:8px' }, tonWahl2, h('button', { type: 'button', class: 'probe', onclick: () => { audioFreischalten(); setTimeout(() => spiele(tonWahl2.value), 80); }, text: '▶ Anhören' }))),
+      h('label', { for: 'f-ton' }, 'Ton für 🟢 Grün (wenn die App offen ist)',
+        h('div', { style: 'display:flex;gap:8px' }, tonWahl, h('button', { type: 'button', class: 'probe', onclick: () => { audioFreischalten(); setTimeout(() => spiele(tonWahl.value), 80); }, text: '▶ Anhören' }))),
+      h('label', { for: 'f-ton3' }, 'Leiser Ton für 🌅 Morgen La-Lie (gelb / ohne Preis) und ☀️ Heute ohne Preis',
+        h('div', { style: 'display:flex;gap:8px' }, tonWahl3, h('button', { type: 'button', class: 'probe', onclick: () => { audioFreischalten(); if (tonWahl3.value !== 'aus') setTimeout(() => spiele(tonWahl3.value, true), 80); }, text: '▶ Anhören' }))),
+      h('div', { style: 'display:flex;align-items:center;gap:8px' },
+        h('label', { for: 'f-vorlesen', style: 'flex-direction:row;align-items:center;gap:10px;flex:1;color:var(--fg);font-size:14px' }, vorlesen, '🗣 Gute Touren vorlesen (🥇, 🟢, ☀️ mit Preis)'),
+        h('button', { type: 'button', class: 'probe', disabled: kannSprechen() ? null : 'disabled', onclick: () => sprich(probeText, 50), text: '▶ Probe' })),
+      stimmWahl ? h('label', { for: 'f-stimme' }, 'Stimme', h('div', { style: 'display:flex;gap:8px' }, stimmWahl)) : null,
+      h('p', { text: kannSprechen() ? 'Vorgelesen wird nach dem Ton, solange die App offen ist – mit der Vorlese-Stimme deines Handys. Eine andere Stimme stellst du am Handy ein: Einstellungen → „Text-in-Sprache“ → Google-Sprachausgabe → Stimme.' : 'Vorlesen geht in diesem Browser leider nicht.' }),
       h('div', { style: 'display:flex;align-items:center;gap:8px' },
         h('label', { for: 'f-startton', style: 'flex-direction:row;align-items:center;gap:10px;flex:1;color:var(--fg);font-size:14px' }, startTon, '📡 Radar-Geräusch beim Öffnen'),
         h('button', { type: 'button', class: 'probe', onclick: () => { audioFreischalten(); setTimeout(() => { try { if (audio && window.startTonPuffer) window.startTonPuffer(audio).then((p) => window.startTonSpielen(audio, p, audio.currentTime + 0.05)); } catch (e) { /* egal */ } }, 80); }, text: '▶ Anhören' })),
@@ -1954,11 +2035,13 @@ function angeboteAus(ereignisse) {
       blinkIds = new Set(frischDa.map((a) => a.id));
       // Ton nur bei La-Lie: ☀️ Heute La-Lie (LKW-Signal) und 🌅 Morgen La-Lie (Hinweiston) – alles andere kommt still mit NEU
       // dazu 🥇 Gold, egal für welchen Tag (Hinweiston)
-      const mitTon = frischDa.filter((a) => !a.knapp && !a.wieder && (istLaLie(a) || istMorgenLaLie(a) || a.farbe === 'gold' || a.farbe === 'gruen')); // 🟢 klingelt immer · 🤏 knapp und ♻️ neu eingestellt: still
-      // LKW-Hupe für 🥇 Gold und für heute La-Lie MIT Preis – 🔵 ohne Preis bekommt den Hinweiston
-      if (mitTon.length && document.visibilityState === 'visible' && Date.now() - letzteSichtbareLadung < 120000) gong(mitTon.some((a) => a.farbe === 'gold' || (istLaLie(a) && a.preis != null)));
-      // Welche Tour hat geklingelt? Unten als Leiste zeigen und in der Liste markieren, bis du sie öffnest
-      mitTon.forEach((a) => klingelIds.add(a.id));
+      const mitTon = frischDa.filter((a) => stufeVon(a) > 0); // 🤏 knapp und ♻️ neu eingestellt: still
+      // 3 = LKW-Hupe (🥇 Gold, ☀️ heute La-Lie mit Preis) · 2 = Hinweiston (nur 🟢) · 1 = leiser Ton (La-Lie gelb/ohne Preis)
+      const stufe = mitTon.reduce((m, a) => Math.max(m, stufeVon(a)), 0);
+      const gute = mitTon.filter((a) => stufeVon(a) >= 2);
+      if (mitTon.length && document.visibilityState === 'visible' && Date.now() - letzteSichtbareLadung < 120000) { gong(stufe); ansage(gute, stufe); }
+      // Welche Tour hat geklingelt? Unten als Leiste zeigen und in der Liste markieren, bis du sie öffnest (nur Hupe und Hinweiston)
+      gute.forEach((a) => klingelIds.add(a.id));
       if (document.visibilityState === 'visible') letzteSichtbareLadung = Date.now();
       zeige('Live · ' + stand.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ' Uhr');
       zeigeAlarm();

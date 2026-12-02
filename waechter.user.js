@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      12.9
+// @version      13.0
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -194,7 +194,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '12.9';
+  const WAECHTER_VERSION = '13.0';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -421,7 +421,11 @@
     abfragen: lade('abfragen', []),   // Zeitpunkte der eigenen Abfragen (für das Stundenlimit)
     aktiv: lade('aktiv', {}),         // gemeldete Angebote: ID -> { k: [{topic, sid}], such, fehlt, bis, t, text }
     anzahl: {},                       // Such-Schlüssel -> Anzahl Angebote der letzten Liste
-    listenInfo: {},                   // Such-Schlüssel -> { n, tag, sort } – fürs Lebenszeichen (welche Liste ist voll?)
+    listenInfo: {},                   // Such-Schlüssel -> { n, tag, sort, tage } – fürs Lebenszeichen (welche Liste ist voll?)
+    echtT: {},                        // 13.0: Such-Schlüssel -> zuletzt von einem Timocom-Tab geliefert
+    ersatzT: {},                      // 13.0: Such-Schlüssel -> zuletzt vom Wächter selbst geholt (fehlender Tag)
+    anfrageJe: {},                    // 13.0: Such-Schlüssel -> letzte Anfrage eines Tabs (Vorlage für die Ersatz-Suche)
+    letzteAnfrageEcht: null,
     entfernt: 0,
   };
   // Arbeitszeit des Wächters (z. B. 8–18 Uhr). Außerhalb: keine Meldungen, keine eigenen Abfragen, keine Warnungen.
@@ -636,7 +640,8 @@
   Object.keys(wiederDa).forEach((k) => { if (Date.now() - wiederDa[k] > 3 * 24 * STD) delete wiederDa[k]; });
 
   // ------------------------------ Auswertung ------------------------------
-  function verarbeite(status, anfrage, antwort) {
+  function verarbeite(status, anfrage, antwort, quelle) {
+    const ersatz = quelle === 'ersatz'; // 13.0: Liste vom Wächter selbst geholt (fehlender Tag) – zählt nicht als Lebenszeichen eines Tabs
     if (status === 401 || status === 403) state.abgemeldetT = Date.now();
     else if (status === 200) state.abgemeldetT = 0;
     if ((status === 401 || status === 403) && imDienst()) {
@@ -662,9 +667,13 @@
     // kurze Unterbrechung (abgemeldet, PC kurz aus): was in der Zeit neu dazukam, wird trotzdem geprüft
     const nachholen = neustart && !!vorher && jetzt - vorher <= CONFIG.NACHHOLEN_BIS_MINUTEN * MIN;
     state.suchen[schluessel] = jetzt;
-    state.letzteAntwort = jetzt;
-    speichere('listeT', jetzt); // für andere Timocom-Tabs: hier läuft die Suche
-    state.angebote = zeilen.length;
+    if (ersatz) state.ersatzT[schluessel] = jetzt;
+    else {
+      state.echtT[schluessel] = jetzt;
+      state.letzteAntwort = jetzt;
+      speichere('listeT', jetzt); // für andere Timocom-Tabs: hier läuft die Suche
+      state.angebote = zeilen.length;
+    }
     state.letzteZeilen = new Map(zeilen.filter((o) => o && o.publicOfferId).map((o) => [o.publicOfferId, o]));
     try { pruefeVeraltet(schluessel, zeilen, filter); } catch (e) { console.warn('[Fracht-Wächter]', e); }
 
@@ -672,11 +681,12 @@
     state.standort = pos ? pos.text : 'unbekannt (Suche ohne Umkreis-Startort)';
     state.letzteAnfrage = anfrageObj;
     state.letztePos = pos;
+    if (!ersatz) { state.letzteAnfrageEcht = anfrageObj; state.anfrageJe[schluessel] = anfrageObj; }
 
     tabelleBewerten(zeilen, pos);
     if (!/^rueck:/.test(schluessel)) probeListen.set(schluessel, { t: jetzt, filter: filter, zeilen: zeilen });
 
-    if (state.gewarnt) {
+    if (state.gewarnt && !ersatz) {
       state.gewarnt = false;
       sende('Fracht-Wächter läuft wieder', 'Timocom liefert wieder aktuelle Suchergebnisse.', 3, 'white_check_mark');
     }
@@ -2127,9 +2137,12 @@
     try {
       // 🥇 Gold hupt immer (LKW-Hupe), egal für welchen Tag – Wunsch vom 27.11.
       if (fa && fa === FARBEN.gold) return 5;
-      if (istLaLie(n.b)) return n.b.deckung === null ? 4 : 5; // ☀️ heute La-Lie: LKW-Hupe nur mit Preis – 🔵 ohne Preis nur Hinweiston (Wunsch vom 27.11.)
-      if (istMorgenLaLie(n.b)) return 4;
-      if (fa && fa === FARBEN.gruen) return 4; // 🟢 klingelt immer (Hinweiston) – Wunsch vom 26.11.
+      // ☀️ heute La-Lie MIT Preis: LKW-Hupe – bleibt
+      if (istLaLie(n.b) && n.b.deckung !== null) return 5;
+      // 🟢 Hinweiston – ab 13.0 NUR noch bei Grün (Wunsch vom 2.12.: am Ton erkennen, ob es sich lohnt)
+      if (fa && fa === FARBEN.gruen) return 4;
+      // leiser Ton (ntfy-Stufe „Standard“): ☀️ heute La-Lie ohne Preis und 🌅 morgen La-Lie (gelb / ohne Preis)
+      if (istLaLie(n.b) || istMorgenLaLie(n.b)) return 3;
     } catch (e) { /* dann still */ }
     return 2;
   }
@@ -2612,6 +2625,103 @@
     }
   }
 
+  // ------------------- 📅 13.0: Datum der Timocom-Tabs überwachen -------------------
+  // Morgens stehen die Tabs noch auf dem Datum vom Vortag. Wird einer nicht umgestellt, fehlt ein ganzer Tag
+  // (Mo. 30.11.: kein Tab für Dienstag · Di. 1.12.: „morgen“ erst ab 12:49). Der Wächter merkt das jetzt:
+  // Er warnt aufs Handy und holt den fehlenden Tag so lange selbst (eigene Abfrage alle 2½ Min., gleiche Suche wie im Tab,
+  // nur anderes Datum), bis ein Tab ihn wieder liefert. Gebraucht werden heute und der nächste Arbeitstag (freitags der Montag).
+  // Nur Mo–Fr von 7 bis 19 Uhr und nur, solange mindestens ein Tab frische Listen liefert.
+  var DATUM_ERSATZ_NACH_MIN = 2, DATUM_WARNUNG_NACH_MIN = 4, DATUM_ERSATZ_TAKT_S = 150;
+  var datumW = { seit: 0, key: '', keySeit: 0, stand: null, aktiv: false, letzte: {}, letzteT: 0, laeuft: false, fehler: '' };
+  const dJetzt = () => (CONFIG.TESTMODUS && window.__mzwDatumJetzt) || Date.now(); // nur für Tests: Kalendertag vorgeben
+  const tagKurz = (iso) => ['So.', 'Mo.', 'Di.', 'Mi.', 'Do.', 'Fr.', 'Sa.'][new Date(iso + 'T12:00:00').getDay()] + ' ' + iso.slice(8, 10) + '.' + iso.slice(5, 7) + '.';
+  const tagName = (iso) => (iso === isoTag(new Date(dJetzt())) ? 'heute (' + tagKurz(iso) + ')' : tagKurz(iso));
+  function naechsterArbeitstag() {
+    const d = new Date(dJetzt()); d.setHours(12, 0, 0, 0);
+    do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+    return isoTag(d);
+  }
+  function datumZeit(vonStd, bisStd) { const d = new Date(dJetzt()), w = d.getDay(), h = d.getHours(); return w >= 1 && w <= 5 && h >= vonStd && h < bisStd; }
+  // Was liefern die Tabs gerade? alt = Tabs, deren Datum komplett vorbei ist · fehlt = gebrauchte Tage ohne Tab
+  function datumStand() {
+    const jetzt = Date.now(), heute = isoTag(new Date(dJetzt()));
+    const echt = Object.keys(state.echtT).filter((k) => jetzt - state.echtT[k] < 3 * MIN && state.listenInfo[k] && Array.isArray(state.listenInfo[k].tage));
+    const tage = (k) => state.listenInfo[k].tage;
+    const deckt = (tag) => echt.some((k) => { const t = tage(k); return !t.length || (tag >= t[0] && tag <= t[t.length - 1]); });
+    // „alt“ zählt nur, solange der Tab die alte Liste wirklich noch nachlädt (letzte 100 Sek.) – nach dem Umstellen ist sie gleich weg
+    const alt = Array.from(new Set(echt.filter((k) => { const t = tage(k); return jetzt - state.echtT[k] < 100 * 1000 && t.length && t[t.length - 1] < heute; }).map((k) => tage(k)[tage(k).length - 1]))).sort();
+    const naechster = naechsterArbeitstag();
+    const fehlt = [heute, naechster].filter((t) => !deckt(t));
+    // Freitag, ein Tab steht auf Samstag statt Montag: kein Fehler – der Wächter nimmt den Montag still dazu
+    const morgen = new Date(dJetzt()); morgen.setHours(12, 0, 0, 0); morgen.setDate(morgen.getDate() + 1);
+    const nurInfo = !alt.length && fehlt.length === 1 && fehlt[0] === naechster && naechster !== isoTag(morgen) && deckt(isoTag(morgen));
+    return { echt: echt.length, alt: alt, fehlt: fehlt, nurInfo: nurInfo };
+  }
+  function datumText(st) {
+    const teile = [];
+    const ohnePunkt = (t) => String(t).replace(/\.$/, '');
+    if (st.alt.length) teile.push((st.alt.length === 1 ? 'Ein Timocom-Tab steht' : 'Timocom-Tabs stehen') + ' noch auf ' + ohnePunkt(st.alt.map(tagKurz).join(' und ')) + '.');
+    if (st.fehlt.length) teile.push('Für ' + st.fehlt.map(tagName).join(' und ') + ' kommt von keinem Tab eine Liste – der Wächter sucht ' + (st.fehlt.length > 1 ? 'diese Tage' : 'diesen Tag') + ' so lange selbst mit.');
+    return teile.join(' ');
+  }
+  // fürs Lebenszeichen an die App: nur, wenn es schon länger so ist (nicht beim Umstellen am Morgen)
+  function datumFuerApp() {
+    try {
+      const st = datumW && datumW.stand;
+      if (!st || st.nurInfo || !datumW.seit || Date.now() - datumW.seit < DATUM_WARNUNG_NACH_MIN * MIN || Date.now() - datumW.keySeit < 2 * MIN) return null;
+      return { t: datumText(st), alt: st.alt.length, fehlt: st.fehlt.length };
+    } catch (e) { return null; }
+  }
+  async function datumErsatzSuche(tag) {
+    // Vorlage: am liebsten die Anfrage eines Tabs mit sortierter Liste (so wie dein „morgen“-Tab), sonst die letzte eines Tabs
+    const jetzt = Date.now();
+    const frisch = Object.keys(state.anfrageJe).filter((k) => jetzt - (state.echtT[k] || 0) < 3 * MIN);
+    const sortiert = frisch.filter((k) => state.listenInfo[k] && state.listenInfo[k].sort).sort((a, b) => state.echtT[b] - state.echtT[a])[0];
+    const vorlage = (sortiert && state.anfrageJe[sortiert]) || state.letzteAnfrageEcht;
+    if (!vorlage || !vorlage.searchFilter) throw new Error('keine Vorlage');
+    const anfrage = JSON.parse(JSON.stringify(vorlage));
+    anfrage.searchFilter.pickedDateFilter = [tag];
+    anfrage.searchFilter.metaFilter = Object.assign({}, anfrage.searchFilter.metaFilter, { autoRefresh: false, deltaFilterActive: false, acousticNotification: false, visualNotification: false });
+    const j = await api('POST', API_SUCHE, anfrage);
+    verarbeite(200, JSON.stringify(anfrage), j, 'ersatz');
+  }
+  async function datumPruefen() {
+    if (CONFIG.TESTMODUS && !window.__mzwDatumTest) return;
+    const aus = () => { datumW.seit = 0; datumW.key = ''; datumW.keySeit = 0; datumW.stand = null; datumW.aktiv = false; };
+    if (!binLeiter || !imDienst() || !datumZeit(7, 19)) return aus();
+    const st = datumStand();
+    if (!st.echt) return aus(); // kein Tab liefert gerade – dafür gibt es die Warnung „keine Aktualisierung“
+    if (!st.alt.length && !st.fehlt.length) return aus();
+    const jetzt = Date.now();
+    if (!datumW.seit) datumW.seit = jetzt;
+    datumW.stand = st;
+    // ändert sich das Bild gerade (du stellst die Tabs um), erst abwarten – gewarnt wird nur, was 2 Min. unverändert so ist
+    const bild = st.alt.join(',') + '|' + st.fehlt.join(',');
+    if (bild !== datumW.key) { datumW.key = bild; datumW.keySeit = jetzt; }
+    // alte Vorlagen wegräumen
+    for (const k of Object.keys(state.anfrageJe)) if (jetzt - (state.echtT[k] || 0) > 30 * MIN) delete state.anfrageJe[k];
+    // 1. Warnung aufs Handy: einmal je Problem (nicht beim Umstellen am Morgen, nicht nachts, nicht doppelt nach F5)
+    if (!st.nurInfo && jetzt - datumW.seit >= DATUM_WARNUNG_NACH_MIN * MIN && jetzt - datumW.keySeit >= 2 * MIN && datumZeit(8, 18)) {
+      const key = isoTag(new Date(dJetzt())) + '|' + st.alt.join(',') + '|' + st.fehlt.join(',');
+      const g = lade('datumGewarnt', null);
+      const neuesProblem = !g || g.tag !== isoTag(new Date(dJetzt())) || st.alt.some((x) => (g.alt || []).indexOf(x) === -1) || st.fehlt.some((x) => (g.fehlt || []).indexOf(x) === -1);
+      if (neuesProblem) {
+        speichere('datumGewarnt', { tag: isoTag(new Date(dJetzt())), key: key, alt: st.alt, fehlt: st.fehlt, t: jetzt });
+        sende('Timocom-Tab: Datum prüfen', datumText(st) + ' Bitte am PC prüfen: Stimmt das Datum im Tab, ist der Tab noch offen?', 4, 'warning');
+      }
+    }
+    // 2. fehlende Tage selbst holen (der am längsten nicht geholte zuerst, einer je Runde)
+    datumW.aktiv = st.fehlt.length > 0 && jetzt - datumW.seit >= DATUM_ERSATZ_NACH_MIN * MIN;
+    if (!datumW.aktiv || datumW.laeuft || !authToken) return;
+    if (abfragenLetzteStunde() >= maxAbfragen() - 15) { datumW.fehler = 'Abfrage-Limit erreicht'; return; }
+    const tag = st.fehlt.filter((t) => jetzt - (datumW.letzte[t] || 0) >= DATUM_ERSATZ_TAKT_S * 1000).sort((a, b) => (datumW.letzte[a] || 0) - (datumW.letzte[b] || 0))[0];
+    if (!tag) return;
+    datumW.laeuft = true; datumW.letzte[tag] = jetzt;
+    try { await datumErsatzSuche(tag); datumW.fehler = ''; datumW.letzteT = Date.now(); }
+    catch (e) { datumW.fehler = String(e.message || e); }
+    finally { datumW.laeuft = false; try { zeichne(); } catch (e) { /* egal */ } }
+  }
+
   // ------------------- Weggefallene Angebote aus der App löschen -------------------
   // Jede Meldung bekommt eine feste ID (sequence_id). Ist das Angebot bei Timocom weg, wird die Meldung
   // auf dem ntfy-Server gelöscht – Apps, die das unterstützen, entfernen sie dann auch auf dem Handy.
@@ -2785,6 +2895,13 @@
       return d.length === 1 || d[0] === d[d.length - 1] ? k(d[0]) : k(d[0]) + '–' + k(d[d.length - 1]);
     } catch (e) { return ''; }
   }
+  // 13.0: die gewählten Ladetage einer Suche als ISO-Daten (leer = kein Datum gewählt, also alle Tage)
+  function tageDerSuche(filter) {
+    try {
+      const p = filter && filter.pickedDateFilter;
+      return (Array.isArray(p) ? p : []).map((x) => String(x).slice(0, 10)).filter((x) => /^20\d\d-\d\d-\d\d$/.test(x)).sort();
+    } catch (e) { return []; }
+  }
   function pruefeVeraltet(such, zeilen, filter) {
     const jetzt = Date.now();
     const da = new Set(zeilen.filter((o) => o && o.publicOfferId && !o.deleted).map((o) => o.publicOfferId));
@@ -2797,7 +2914,7 @@
     const voll = zeilen.length >= 500;
     const grenze = voll ? sortierungDerListe(zeilen) : null;
     if (!/^rueck:/.test(such)) state.listeVoll = voll ? { n: zeilen.length, sortiert: grenze ? grenze.pfad : '' } : null;
-    if (!/^rueck:/.test(such)) state.listenInfo[such] = { n: zeilen.length, tag: tagDerSuche(filter), sort: grenze ? grenze.pfad.replace(/^.*\./, '') + (grenze.auf ? '↑' : '↓') : '', bis: grenze && typeof grenze.letzte === 'number' ? grenze.letzte : null };
+    if (!/^rueck:/.test(such)) state.listenInfo[such] = { n: zeilen.length, tag: tagDerSuche(filter), sort: grenze ? grenze.pfad.replace(/^.*\./, '') + (grenze.auf ? '↑' : '↓') : '', bis: grenze && typeof grenze.letzte === 'number' ? grenze.letzte : null, tage: tageDerSuche(filter) };
     const vergleichbar = !meta.deltaFilterActive && (!voll || !!grenze) && (!vorher || zeilen.length >= vorher * 0.6);
     // Werte der gemeldeten Angebote auffrischen, solange sie in der Liste stehen (auch für ältere Meldungen ohne Werte)
     zeilen.forEach((o) => { if (o && o.publicOfferId && state.aktiv[o.publicOfferId] && !o.deleted) state.aktiv[o.publicOfferId].sw = flach(o); });
@@ -3354,7 +3471,8 @@
     // solange ein anderer Tab frische Suchlisten bekommt – sonst meldet er der App fälschlich „Suche nicht offen“
     if ((!suche || listeAlt) && !ab) { const anderer = lade('listeT', 0); if (jetzt - anderer < 3 * MIN && anderer > (state.letzteAntwort || 0)) return; }
     const listen = aktiveListen().filter((k) => state.anzahl[k] !== undefined); // gerade erst „Gehirn“ geworden: nur schon gesehene Listen
-    const key = [suche, listeAlt, dienst, ab, listen.length].join('|');
+    const dat = datumFuerApp();
+    const key = [suche, listeAlt, dienst, ab, listen.length, dat ? dat.t : ''].join('|');
     if (key === pcPulsKey && jetzt - pcPulsT < 10 * MIN) return; // rund um die Uhr alle 10 Min.
     pcPulsKey = key; pcPulsT = jetzt;
     // nicht angekommen (z. B. ntfy „zu viele Anfragen“ gerade beim Löschen): in einer Minute nochmal statt erst in 10
@@ -3368,7 +3486,8 @@
     pcMelden({ liste: state.letzteAntwort || 0, suche: suche, dienst: dienst, abgemeldet: ab, ab: Number(einst.aktivVon), bis: Number(einst.aktivBis),
       angebote: listen.length ? listen.reduce((n, k) => n + (state.anzahl[k] || 0), 0) : (state.angebote || 0), listen: listen.length,
       voll: listen.some((k) => (state.anzahl[k] || 0) >= 500),
-      je: listen.map((k) => { const i = state.listenInfo[k] || {}; return [state.anzahl[k] || 0, i.tag || '', i.sort || '', i.bis === undefined ? null : i.bis]; }),
+      je: listen.map((k) => { const i = state.listenInfo[k] || {}; return [state.anzahl[k] || 0, i.tag || '', i.sort || '', i.bis === undefined ? null : i.bis, jetzt - (state.echtT[k] || 0) < 3 * MIN ? 0 : 1]; }),
+      dat: dat || undefined,
       std: [geprueft, gemeldet], warte: (state.nachzuegler || []).length,
       pruefung: state.pruefungLaeuft ? Math.round((jetzt - (state.pruefungSeit || jetzt)) / 1000) : 0, haenger: state.haengerT || 0 })
       .then((ok) => { if (!ok && pcPulsT === jetzt) { pcPulsT = 0; pcPulsKey = ''; } });
@@ -3482,6 +3601,7 @@
   const startT = Date.now();
   setTimeout(pcLebenszeichen, 15 * 1000);
   setInterval(() => {
+    try { datumPruefen().catch((e) => console.warn('[Fracht-Wächter]', e)); } catch (e) { /* egal */ }
     try { pcLebenszeichen(); } catch (e) { /* egal */ }
     try { warumSenden(); } catch (e) { /* egal */ }
     try { updatePruefen(); } catch (e) { /* egal */ }
@@ -3657,6 +3777,12 @@
         (ps.length ? 'ca. ' + new Date(Math.max(Date.now(), pz + Number(einst.preisSammelMin) * MIN)).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '– (nichts gesammelt)')));
     }
     if (appIstOffen()) box.appendChild(el('div', 'color:#2e7d32', '📱 Fracht-App ist auf dem Handy offen – ntfy-Meldungen kommen ohne Ton'));
+    try {
+      const ds = datumW && datumW.stand;
+      if (ds && ds.alt.length) box.appendChild(el('div', 'color:#c8102e;font-weight:bold', '📅 ' + (ds.alt.length === 1 ? 'Ein Tab steht' : 'Tabs stehen') + ' noch auf ' + ds.alt.map(tagKurz).join(' und ') + ' – bitte das Datum umstellen'));
+      if (ds && ds.fehlt.length) box.appendChild(el('div', 'color:' + (ds.nurInfo ? '#1f5fa8' : '#c8102e') + ';font-weight:bold', '📅 Von keinem Tab kommt eine Liste für ' + ds.fehlt.map(tagName).join(' und ') +
+        (datumW.aktiv ? ' – der Wächter sucht ' + (ds.fehlt.length > 1 ? 'diese Tage' : 'diesen Tag') + ' selbst mit' + (datumW.letzteT ? ' (zuletzt ' + uhrzeit(datumW.letzteT) + ')' : '') + (datumW.fehler ? ' ⚠️ ' + datumW.fehler : '') : ' – der Wächter springt gleich ein')));
+    } catch (e) { /* egal */ }
     if (kanalTabs && !binLeiter) box.appendChild(el('div', 'color:#1f5fa8;font-weight:bold', '👁 Dieser Tab gibt seine Suchliste weiter – geprüft und gemeldet wird im anderen Timocom-Tab'));
     else if (aktiveListen().length > 1) box.appendChild(el('div', 'color:#1f5fa8;font-weight:bold', '🧠 Dieser Tab prüft ' + aktiveListen().length + ' Suchlisten (' + aktiveListen().map((k) => state.anzahl[k] || 0).join(' + ') + ' Angebote, auch aus anderen Tabs)'));
     if (state.listeVoll) box.appendChild(el('div', 'color:#555', state.listeVoll.sortiert
