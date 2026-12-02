@@ -575,7 +575,7 @@ window.startTonSpielen = function (ctx, puffer, wann) {
 <header class="kopf">
   <div class="kopf-zeile">
     <div class="marke"><span class="logo"><svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="lsw" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffcc33" stop-opacity="0"/><stop offset="1" stop-color="#ffcc33" stop-opacity=".6"/></linearGradient></defs><circle cx="32" cy="32" r="31" fill="#0b1724"/><circle cx="32" cy="32" r="24" fill="none" stroke="#ffcc33" stroke-opacity=".3" stroke-width="1.5"/><path d="M32 32 L32 4 A28 28 0 0 1 56 18 Z" fill="url(#lsw)"/><circle cx="49" cy="14" r="3.2" fill="#ffd45a"/><circle cx="32" cy="32" r="17" fill="#0b1724" stroke="#ffcc33" stroke-width="2.4"/><g transform="translate(20.5 26) scale(.064)"><rect width="236" height="122" rx="12" fill="#fff"/><path d="M246 34h58q14 0 22 12l28 40q6 9 6 20v16q0 10-10 10H246z" fill="#fff"/><rect x="-6" y="128" width="372" height="12" rx="6" fill="#fff"/><circle cx="44" cy="150" r="24" fill="#fff"/><circle cx="96" cy="150" r="24" fill="#fff"/><circle cx="300" cy="150" r="24" fill="#fff"/></g></svg></span>
-      <span class="marke-text"><b>Fracht<em>radar</em></b><span class="stand" id="stand" role="button" tabindex="0" aria-label="Verbindung zum PC"><i aria-hidden="true"></i><span id="stand-text">Beispieldaten</span></span></span></div>
+      <span class="marke-text"><b>Fracht<em>radar</em></b><span class="stand" id="stand" role="button" tabindex="0" aria-label="Verbindung zum PC"><i aria-hidden="true"></i><span id="stand-text">lädt …</span></span></span></div>
     <button class="ikon" id="ton" type="button" aria-label="Ton bei neuen Touren"></button>
     <button class="ikon" id="neu" type="button" aria-label="Aktualisieren"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4.5h-4.5"/></svg></button>
     <button class="ikon" id="einst" type="button" aria-label="Einstellungen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg></button>
@@ -597,7 +597,7 @@ window.startTonSpielen = function (ctx, puffer, wann) {
   <span class="hinweis" id="anzahl"></span>
 </div>
 <div class="ueberblick" id="ueberblick" hidden></div>
-<div class="beispiel" id="beispiel">Beispieldaten mit erfundenen Firmen. Tippe oben auf ⚙ und trag deinen Kanal ein, dann erscheinen hier deine echten Touren vom Fracht-Wächter.</div>
+<div class="beispiel" id="beispiel" hidden>Kein Kanal eingetragen – die App zeigt nur echte Touren vom Fracht-Wächter. Öffne deinen persönlichen Link oder tippe oben auf ⚙ und trag deinen Kanal ein.</div>
 
 <div class="rw-eingabe" id="rw-eingabe" hidden></div>
 <main class="tabelle" id="tabelle">
@@ -751,7 +751,7 @@ function angeboteAus(ereignisse) {
 
 <script>
 (function () {
-  const APP_VERSION = '7.2 (2.12.)';
+  const APP_VERSION = '7.3 (2.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -782,22 +782,7 @@ function angeboteAus(ereignisse) {
     return fmt(f.von) + (f.bis && f.bis.getTime() !== f.von.getTime() ? ' – ' + fmt(f.bis) : '') + (f.uhr ? ', ' + f.uhr : '');
   };
 
-  // ---------- Beispieldaten im Format des Fracht-Wächters (erfundene Firmen und Nummern) ----------
-  function beispiel() {
-    const jetzt = Date.now() / 1000, K = 'beispiel';
-    const m = (min, topic, title, text, sid) => ({ event: 'message', time: jetzt - min * 60, topic: K + topic, sequence_id: sid, title, message: text.join('\n'),
-      actions: [{ url: 'tel:+492030000000' }, { url: 'mailto:dispo@beispiel-spedition.de?subject=Anfrage' }, { url: 'https://my.timocom.com/app/tccargo/freights/search/' }] });
-    return [
-      m(4, '-heute', '🟢 ☀️ 🏆 420 € (128 %) · Krefeld → Gelsenkirchen', ['🕐 Laden: heute 14:00–16:00', '🕐 Entladen: heute 17:00–19:00 · 🏠 zurück ca. 19:55', '🛣 34 + 52 + 40 km · Anfahrt ab Rheinberg (LKW-Route) · 13,6 m · 21 t', '💶 +92 € über Kosten · 3,24 €/km · Zahlung 30 Tage', '📞 Spedition Beispiel GmbH ★4,8 · Anna Muster · +49 2151 000000', '✉ dispo@beispiel-spedition.de · Knopf „E-Mail-Anfrage“ = fertiger Text', 'ℹ 33 Paletten, Getränke'], 'b1'),
-      m(11, '-heute', '🟡 ☀️ 310 € (104 %) · Moers → Bochum', ['🕐 Laden: heute 15:00–17:00', '🕐 Entladen: heute 18:00–20:00 · 🏠 zurück ca. 21:10', '🛣 12 + 48 + 52 km · Anfahrt ab Rheinberg (LKW-Route) · 13,6 m · 18 t', '💶 +12 € über Kosten · 2,77 €/km · Zahlung 45 Tage', '📞 Muster Logistik KG ★5 · Peter Probe · +49 2841 000000', 'ℹ Lademitteltausch'], 'b2'),
-      m(18, '', '🥇 🏆 980 € (152 %) · Duisburg → Hannover', ['🕐 Laden: morgen 07:00–09:00', '🕐 Entladen: morgen 14:00–16:00', '🛣 18 + 287 km · Anfahrt ab Oberhausen (LKW-Route) · 13,6 m · 24 t', '💶 +335 € über Kosten · 3,21 €/km · Zahlung 30 Tage', '↩ Rückladung Richtung Duisburg 🟢 gut · 31 Ladungen · 1,62 €/km', '📞 Nordwest Cargo GmbH ★4,9 · Jonas Beispiel · +49 511 000000', '✉ jonas@nordwest-cargo.example · Knopf „E-Mail-Anfrage“ = fertiger Text', 'ℹ Papierrollen, Kantenschutz mitbringen'], 'b3'),
-      m(26, '', '🟢 ✅ 640 € (124 %) · Dinslaken → Bremen', ['🕐 Laden: morgen 08:00–12:00', '🕐 Entladen: 26.11. 06:00–10:00', '🛣 21 + 262 km · Anfahrt ab Rheinberg (LKW-Route) · 13,6 m · 22 t', '✅ Passt: Code XL', '💶 +124 € über Kosten · 2,26 €/km · Zahlung 30 Tage', '↩ Rückladung Richtung Duisburg 🟡 mittel · 9 Ladungen · 1,41 €/km', '📞 Hanse Fracht AG ★4,6 · Lea Lorem · +49 421 000000'], 'b4'),
-      m(39, '', '🟡 🔄 520 € (101 %) · Wesel → Kassel', ['🕐 Laden: morgen 10:00–14:00', '🕐 Entladen: 26.11. 08:00–12:00', '🛣 23 + 218 km · Anfahrt ab Rheinberg (LKW-Route) · 8,4 m · 12 t', '💶 +5 € über Kosten · 2,16 €/km · vorher 480 € · Zahlung 60 Tage ⚠️', '↩ Rückladung Richtung Duisburg 🟢 gut · 18 Ladungen · 1,52 €/km', '📞 Mitte Transporte GmbH ★4,2 · Tim Test · +49 561 000000'], 'b5'),
-      m(53, '', '🟢 🛣️ 1.450 € (131 %) · Oberhausen → München', ['🕐 Laden: 26.11. 06:00–10:00', '🕐 Entladen: 27.11. 07:00–12:00 · 2 Fahrertage', '🛣 6 + 612 km · Anfahrt ab Oberhausen (LKW-Route) · 13,6 m · 24 t', '💶 +342 € über Kosten · 2,35 €/km · Zahlung 30 Tage', '↩ Rückladung Richtung Duisburg 🟢 gut · 40+ Ladungen · 1,58 €/km', '➡️ Danach: Augsburg → Köln · 1.100 € (118 %)', '📞 Süd Spedition GmbH ★5 · Max Beispiel · +49 89 000000'], 'b6'),
-      m(7, '-preis', '🔵 Preis abklären · Neuss → Hamm', ['🕐 Laden: morgen 07:00–08:00', '🕐 Entladen: morgen 12:00 Uhr', '🛣 41 + 107 km · Anfahrt ab Oberhausen (LKW-Route) · 13,6 m · 24 t', '💶 Preis abklären: mindestens 370 € · Vorschlag 450 € · Zahlung 30 Tage', '🏠 Ziel nur ca. 101 km vor Duisburg – danach leer heim, Rückladung egal', '📞 Rhein Logistik GmbH ★4,7 · Sara Probe · +49 2131 000000', 'ℹ 24 Pal., kein Tausch'], 'b7'),
-      m(22, '-preis', '🔵 ☀️ Preis abklären · Emmerich am Rhein → Wuppertal', ['🕐 Laden: heute 13:00–15:00', '🕐 Entladen: heute 16:00–18:00 · 🏠 zurück ca. 19:40', '🛣 48 + 112 + 62 km · Anfahrt ab Rheinberg (LKW-Route) · 6 m · 5 t', '💶 Preis abklären: mindestens 440 € inkl. Rückfahrt · Vorschlag 530 €', '📞 Grenzland Cargo B.V.-Niederlassung ★4,4 · Daan Muster · +49 2822 000000'], 'b8')
-    ];
-  }
+  // Ab 7.3: KEINE Beispiel-/Fantasie-Touren mehr – die App zeigt ausschließlich echte Meldungen vom Fracht-Wächter.
 
   // ---------- Zustand ----------
   let angebote = [], live = false, stand = null, reiter = lies('reiter3', 'alle'), sortierung = lies('sort', 'deckung'), offen = null;
@@ -1247,7 +1232,7 @@ function angeboteAus(ereignisse) {
         h('button', { type: 'button', class: 'rb-auf', onclick: () => { schreib('rbGesehen', tagKey()); rueckblick(); zeigeListe(); } }, '📊 Tagesrückblick ansehen'),
         h('button', { type: 'button', class: 'allegesehen', 'aria-label': 'Hinweis schließen', onclick: () => { schreib('rbGesehen', tagKey()); zeigeListe(); } }, '✕')));
     }
-    if (!l.length) box.appendChild(h('div', { class: 'leer', text: reiter === 'rueck' ? (aktiveAuftraege().length ? 'Der PC sucht gerade ab dem Entladeort – Rücktouren erscheinen hier, sobald er welche findet.' : 'Noch keine Rücktouren. Oben deinen Abladeort eingeben – oder bei einer Tour aus der Liste unten auf „✅ Angenommen – Anschlusstour suchen“ tippen.') : reiter === 'lalie' ? 'Gerade keine Tour, die heute geladen und bis 5 Uhr morgen früh abgeladen werden kann. Neue erscheinen hier automatisch.' : reiter === 'mlalie' ? 'Gerade keine Tour, die morgen geladen und bis 5 Uhr übermorgen früh abgeladen werden kann. Neue erscheinen hier automatisch.' : live ? 'Gerade keine Angebote in diesem Reiter. Neue Meldungen vom Fracht-Wächter erscheinen hier automatisch.' : 'Keine Angebote.' }));
+    if (!l.length) box.appendChild(h('div', { class: 'leer', text: !lies('kanal', '') ? 'Noch keine Touren – erst den Kanal eintragen (persönlicher Link oder ⚙ oben rechts). Angezeigt werden nur echte Touren vom Fracht-Wächter.' : reiter === 'rueck' ? (aktiveAuftraege().length ? 'Der PC sucht gerade ab dem Entladeort – Rücktouren erscheinen hier, sobald er welche findet.' : 'Noch keine Rücktouren. Oben deinen Abladeort eingeben – oder bei einer Tour aus der Liste unten auf „✅ Angenommen – Anschlusstour suchen“ tippen.') : reiter === 'lalie' ? 'Gerade keine Tour, die heute geladen und bis 5 Uhr morgen früh abgeladen werden kann. Neue erscheinen hier automatisch.' : reiter === 'mlalie' ? 'Gerade keine Tour, die morgen geladen und bis 5 Uhr übermorgen früh abgeladen werden kann. Neue erscheinen hier automatisch.' : live ? 'Gerade keine Angebote in diesem Reiter. Neue Meldungen vom Fracht-Wächter erscheinen hier automatisch.' : 'Keine Angebote.' }));
     // 🔙 Rücktouren: nach angenommener Tour gruppiert (bei zwei LKW können zwei Suchen laufen)
     if (reiter === 'rueck' && l.length) {
       const neuL = l.filter(istNeu);
@@ -1330,7 +1315,7 @@ function angeboteAus(ereignisse) {
       (dienst ? '' : ' Touren meldet der Wächter nur in deiner Arbeitszeit (' + ab + '–' + bis + ' Uhr).'));
   }
   function standErklaeren() {
-    if (!lies('kanal', '')) return hinweis('Beispieldaten – trag in den Einstellungen deinen Kanal ein.', 5000);
+    if (!lies('kanal', '')) return hinweis('Kein Kanal eingetragen – öffne deinen persönlichen Link oder trag in den Einstellungen deinen Kanal ein.', 6000);
     if (verbindungWeg || !live) return hinweis('Keine Verbindung zu ntfy – hat das Handy Internet?' + (live && stand ? ' Die Liste zeigt den Stand von ' + uhrHM(stand) + ' Uhr.' : ''), 6000);
     hinweis(pcZustand().lang, 7000);
   }
@@ -1942,7 +1927,7 @@ function angeboteAus(ereignisse) {
   }
   async function lade() {
     const kanal = lies('kanal', ''), token = lies('token', '');
-    if (!kanal) { live = false; verbindungWeg = false; angebote = angeboteAus(beispiel()); stand = new Date(); return zeige('Beispieldaten'); }
+    if (!kanal) { live = false; verbindungWeg = false; angebote = []; stand = null; return zeige('Kein Kanal'); } // nie erfundene Touren zeigen
     if (ladeLaeuft) return;
     ladeLaeuft = true; clearTimeout(wiederholung);
     $('stand-text').textContent = 'lädt …'; $('neu').classList.add('dreht');
