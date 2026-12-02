@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      12.7
+// @version      12.8
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -194,7 +194,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '12.7';
+  const WAECHTER_VERSION = '12.8';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -914,7 +914,7 @@
       n.stamm = istStamm(n.o);
       if (n.nurGut && !n.stamm) { // Anschluss in andere Richtung als die Heimat: nur 🟢/🥇
         const f = farbeVon(b, null);
-        if (b.deckung === null || (f !== 'gold' && f !== 'gruen')) { notiere(n, '✗ andere Richtung als ' + heimName() + ' – da nur 🟢/🥇 (' + (b.deckung === null ? 'ohne Preis' : Math.round(b.deckung) + ' %') + ')'); continue; }
+        if (b.deckung === null || (f !== 'gold' && f !== 'gruen')) { notiere(n, '✗ andere Richtung als ' + zielNameVon(n.rueckZu) + ' – da nur 🟢/🥇 (' + (b.deckung === null ? 'ohne Preis' : Math.round(b.deckung) + ' %') + ')'); continue; }
       }
       if (!n.stamm) { // Stammkunden immer melden
         if (b.deckung !== null && b.deckung < minDeckungFuer(b.kategorie)) {
@@ -951,11 +951,14 @@
       else if (!n.stamm && knappMoeglich(n)) n.knapp = true;
       else { notiere(n, '✗ mit LKW-Route nur ' + Math.round(n.b.deckung || 0) + ' %'); continue; }
       const weit = istWeit(n.b);
+      // 12.8: 🟢/🥇 bekommen ihren Rückladungs-Check immer (solange das Stundenlimit nicht erreicht ist)
+      const gutVorab = (() => { try { const f = farbeVon(n.b, null); return f === 'gold' || f === 'gruen'; } catch (e) { return false; } })();
       if (einst.rueckCheck && !heimFahrt(n.b) && n.b.deckung !== null) { // 🔁/Tagestouren fahren ohnehin leer heim, ohne Preis wird eh verhandelt
-        if (!rueckAusCache(n.o, n.b, anfrageObj) && nurKontakteFrei() && !weit) {
+        const gratis = rueckOhneAbfrage(n.o, n.b, anfrageObj);
+        if (!gratis && nurKontakteFrei() && !weit && !gutVorab) {
           n.rueck = { fehler: 'Kontakte gehen vor' };
-        } else if (weit || rueckChecks < CONFIG.MAX_RUECK_CHECKS_PRO_LISTE || rueckAusCache(n.o, n.b, anfrageObj)) {
-          if (!rueckAusCache(n.o, n.b, anfrageObj)) rueckChecks++;
+        } else if (weit || gutVorab || rueckChecks < CONFIG.MAX_RUECK_CHECKS_PRO_LISTE || gratis) {
+          if (!gratis) rueckChecks++;
           try { n.rueck = (await rueckladung(n.o, n.b, anfrageObj)) || { fehler: 'Zielort ohne Koordinaten' }; } catch (e) { n.rueck = { fehler: String(e.message || e) }; }
         } else {
           n.rueck = { fehler: 'schonend übersprungen' };
@@ -980,7 +983,7 @@
       }
       if (n.nurGut && !n.stamm) { // nach LKW-Route und Rückladungs-Check nochmal: andere Richtung nur 🟢/🥇
         const f = farbeVon(n.b, rueckFuerFarbe(n));
-        if (n.knapp || (f !== 'gold' && f !== 'gruen')) { notiere(n, '✗ andere Richtung als ' + heimName() + ' – nach Prüfung nur ' + ((FARBEN[f] && FARBEN[f].symbol) || f) + ', da nur 🟢/🥇'); continue; }
+        if (n.knapp || (f !== 'gold' && f !== 'gruen')) { notiere(n, '✗ andere Richtung als ' + zielNameVon(n.rueckZu) + ' – nach Prüfung nur ' + ((FARBEN[f] && FARBEN[f].symbol) || f) + ', da nur 🟢/🥇'); continue; }
       }
       passend.push(n);
     }
@@ -2251,11 +2254,11 @@
   }
   const heimName = () => String(einst.heimName || '').trim() || 'Heimat';
   // Endet die Ladung nahe der Heimat – oder bringt sie dich mindestens halb so nah heran wie der Ort, an dem du stehst?
-  function richtungHeim(z, abKm) {
+  function richtungHeim(z, abKm, zielP) {
     const pl = (z && z.loadingplaces) || [];
     const ende = koord(pl[pl.length - 1]);
     if (!ende) return false;
-    const rest = kmLuft(ende, heimPos());
+    const rest = kmLuft(ende, zielP || heimPos());
     return rest <= (einst.heimRadius || 0) || rest <= abKm * 0.5;
   }
   const isoTag = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -2275,6 +2278,16 @@
     const cache = s && state.rueckCache[s.text];
     return cache && Date.now() - cache.t < CONFIG.RUECK_CACHE_MINUTEN * MIN ? cache.wert : null;
   }
+  // 12.8: Die Suchergebnisse am Zielort gelten für alle Touren in dieselbe Region (PLZ-Bereich, 3 Ziffern) am selben Tag –
+  // egal zu welcher Uhrzeit dort entladen wird. Ausgewertet wird trotzdem je Tour (mit ihrer Entladezeit). Nur im Speicher.
+  const rueckRoh = new Map();
+  const rohSchluessel = (s) => s.text.split('|').filter((x, i) => i !== 3).join('|');
+  function rohAusCache(o, b, anfrageObj) {
+    const s = rueckSchluessel(o, b, anfrageObj);
+    const r = s && rueckRoh.get(rohSchluessel(s));
+    return r && Date.now() - r.t < CONFIG.RUECK_CACHE_MINUTEN * MIN ? r.alle : null;
+  }
+  const rueckOhneAbfrage = (o, b, anfrageObj) => !!(rueckAusCache(o, b, anfrageObj) || rohAusCache(o, b, anfrageObj));
 
   async function rueckladung(o, b, anfrageObj) {
     const s = rueckSchluessel(o, b, anfrageObj);
@@ -2305,8 +2318,15 @@
     anfrage.mapActivated = false;
     anfrage.autoCorrection = false;
 
-    const j = await api('POST', API_SUCHE, anfrage);
-    const alle = (j && j.invocationResult && j.invocationResult.filteredOfferRows) || [];
+    let alle = rohAusCache(o, b, anfrageObj);
+    if (!alle) {
+      const j = await api('POST', API_SUCHE, anfrage);
+      alle = (j && j.invocationResult && j.invocationResult.filteredOfferRows) || [];
+      const jetztR = Date.now();
+      for (const [k, v] of rueckRoh) if (jetztR - v.t > CONFIG.RUECK_CACHE_MINUTEN * MIN) rueckRoh.delete(k);
+      if (rueckRoh.size >= 40) rueckRoh.delete(rueckRoh.keys().next().value);
+      rueckRoh.set(rohSchluessel(s), { t: jetztR, alle: alle });
+    }
     // Nur Ladungen, die zurück Richtung Heimat (Duisburg) gehen: nahe der Heimat enden oder mindestens halb so nah heranbringen
     const abKm = kmLuft(koord(ziel), heimPos());
     const richtig = alle.filter((z) => z && !z.deleted && richtungHeim(z, abKm));
@@ -2355,7 +2375,11 @@
   // Ab 12.7 (Wunsch vom 1.12.): erst unter 30 km keine eigene Suche mehr (vorher 100 km – Hamm fiel durch).
   // Bis „Heimat-Umkreis“ (100 km): Anschlusstouren in jede Richtung. Weiter weg: Richtung Heimat wie bisher + 🟢/🥇 in andere Richtungen.
   const OHNE_SUCHE_KM = 30;
-  const istNah = (a) => (a && a.nah != null) ? !!a.nah : kmLuft({ lat: a.lat, lon: a.lon }, heimPos()) <= (Number(einst.heimRadius) || 0);
+  // 12.8: Rücktour-Ziel – normalerweise die Heimat, bei einer selbst eingegebenen Suche (App, Reiter „🔙 Rücktouren“) die gewählte PLZ
+  const zielPunkt = (a) => (a && isFinite(a.zielLat) && isFinite(a.zielLon) && a.zielLat !== null ? { lat: Number(a.zielLat), lon: Number(a.zielLon) } : heimPos());
+  const zielNameVon = (a) => (a && a.zielName) || heimName();
+  const istNah = (a) => (a && a.nah != null) ? !!a.nah : kmLuft({ lat: a.lat, lon: a.lon }, zielPunkt(a)) <= (Number(einst.heimRadius) || 0);
+  const OHNE_PREIS_ANSCHLUSS_KM = 30; // 12.8: Touren ohne Preis meldet die Anschluss-Suche nur, wenn die Ladestelle so nah am Entladeort ist
   state.auftraege = lade('auftraege', {});
   let auftragGelesen = lade('auftragGelesen', []);
   let auftragHolenT = 0, rueckwegLaeuft = false;
@@ -2401,9 +2425,15 @@
           id: d.id, tour: String(d.tour || '').slice(0, 80), ort: String(d.ort || '').slice(0, 40), plz: String(d.plz || '').replace(/\D/g, '').slice(0, 5),
           lat: ziel.lat, lon: ziel.lon, ende: Number(d.ende) > 0 ? Number(d.ende) : (m.time || 0) * 1000, seit: (m.time || 0) * 1000, gesehen: {}, gefunden: 0,
         };
-        const heimKm = kmLuft(ziel, heimPos());
+        if (d.manuell) {
+          a.manuell = true;
+          if (isFinite(Number(d.zielLat)) && isFinite(Number(d.zielLon)) && d.zielLat !== null && d.zielLon !== null && Math.abs(Number(d.zielLat)) <= 90 && Math.abs(Number(d.zielLon)) <= 180) {
+            a.zielLat = Number(d.zielLat); a.zielLon = Number(d.zielLon); a.zielName = String(d.zielName || '').slice(0, 40);
+          }
+        }
+        const heimKm = kmLuft(ziel, zielPunkt(a));
         a.nah = heimKm <= (Number(einst.heimRadius) || 0);
-        if (heimKm <= OHNE_SUCHE_KM) { a.aus = Date.now(); a.grundAus = 'Ziel nah an ' + heimName(); }
+        if (!a.manuell && heimKm <= OHNE_SUCHE_KM) { a.aus = Date.now(); a.grundAus = 'Ziel nah an ' + heimName(); }
         auftragMelden({ typ: 'ok', id: d.id, t: Date.now(), aus: a.aus ? a.grundAus : undefined });
       } else if (d.typ === 'aus' && state.auftraege[d.id] && !state.auftraege[d.id].aus) {
         state.auftraege[d.id].aus = (m.time || 0) * 1000 || Date.now(); state.auftraege[d.id].grundAus = 'in der App beendet';
@@ -2452,7 +2482,8 @@
     state.suchen[suchKey] = jetzt;
     zeilen.forEach((o) => { if (o && o.publicOfferId && !o.deleted) state.gesehen[o.publicOfferId] = jetzt; });
     try { pruefeVeraltet(suchKey, zeilen, anfrage.searchFilter); } catch (e) { console.warn('[Fracht-Wächter]', e); }
-    const abKm = kmLuft({ lat: a.lat, lon: a.lon }, heimPos());
+    const zielP = zielPunkt(a);
+    const abKm = kmLuft({ lat: a.lat, lon: a.lon }, zielP);
     const nah = istNah(a);
     const pos = { lat: a.lat, lon: a.lon, name: a.ort || 'Entladeort' };
     const startAb = Math.max(Date.now(), a.ende || 0);
@@ -2474,13 +2505,15 @@
       if (!o || !o.publicOfferId || o.deleted) continue;
       const id = o.publicOfferId, preis = o.price ? o.price.amount : null, g = a.gesehen[id];
       if (g && g.f && g.p === preis) continue;
-      const heimwaerts = nah || richtungHeim(o, abKm);
+      // 12.8: ohne Preis nur, wenn die Ladestelle höchstens 30 km vom Entladeort weg ist (sonst zu viel Lärm)
+      if (!preis) { const lk = koord((o.loadingplaces || [])[0]); if (!lk || kmLuft(lk, pos) > OHNE_PREIS_ANSCHLUSS_KM) { a.gesehen[id] = { p: preis, f: 1 }; continue; } }
+      const heimwaerts = nah || richtungHeim(o, abKm, zielP);
       if (!heimwaerts && !lohntWoandershin(o)) { a.gesehen[id] = { p: preis, f: 1 }; continue; }
       if (state.aktiv[id]) { a.gesehen[id] = { p: preis, f: 1 }; continue; } // schon gemeldet (z. B. von der normalen Suche)
       neue.push({ o: o, preisGeaendert: !!g && g.p !== preis, alterPreis: g ? g.p : null, rueckZu: a, nurGut: !heimwaerts });
       if (neue.length >= 12) break;
     }
-    a.richtung = nah ? zeilen.filter((o) => o && !o.deleted).length : zeilen.filter((o) => o && !o.deleted && richtungHeim(o, abKm)).length;
+    a.richtung = nah ? zeilen.filter((o) => o && !o.deleted).length : zeilen.filter((o) => o && !o.deleted && richtungHeim(o, abKm, zielP)).length;
     speichere('gesehen', state.gesehen); speichere('suchen', state.suchen);
     if (!neue.length) return;
     await pruefeUndMelde(neue, anfrage, pos, { start: a.ende, such: suchKey });
@@ -3039,7 +3072,8 @@
 
     if (n.neuEingestellt) zeilen.push('♻️ Neu eingestellt – war schon gemeldet');
     if (n.knapp && b.preis) zeilen.unshift('🤏 Knapp: ' + Math.round(b.deckung) + ' % – Preisvorschlag ' + euro(knappVorschlag(b)) + ' (100 % = ' + euro(Math.ceil(preis100(b) / 10) * 10) + ')');
-    if (n.rueckZu) zeilen.unshift((n.nurGut ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') + ' (andere Richtung, nur 🟢/🥇)' : istNah(n.rueckZu) ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') : '🔙 Rückweg') +
+    if (n.rueckZu && n.rueckZu.manuell) zeilen.unshift('🔙 Rücktour ab ' + (n.rueckZu.ort || 'Abladeort') + (n.nurGut ? ' (andere Richtung als ' + zielNameVon(n.rueckZu) + ', nur 🟢/🥇)' : istNah(n.rueckZu) ? '' : ' Richtung ' + zielNameVon(n.rueckZu)) + ' · frei ab ' + wann(n.rueckZu.ende));
+    else if (n.rueckZu) zeilen.unshift((n.nurGut ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') + ' (andere Richtung, nur 🟢/🥇)' : istNah(n.rueckZu) ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') : '🔙 Rückweg') +
       ' nach deiner Tour ' + (n.rueckZu.tour || ('nach ' + n.rueckZu.ort)) + ' · frei ab ' + wann(n.rueckZu.ende));
     const titel = (n.rueckZu ? '🔙 ' : '') + (n.knapp ? '🤏 ' : '') + (n.stamm ? '🤝 ' : '') + (mk.length ? '✅ ' : '') + (n.preisGeaendert ? '🔄 ' : '') +
       (b.preis ? euro(b.preis) + ' (' + Math.round(b.deckung) + ' %)' : 'Preis abklären') +
@@ -3519,8 +3553,8 @@
     box.appendChild(el('div', 'color:#666', '🥇 ab ' + einst.goldAb + ' % · 🟢 ab ' + einst.gruenAb + ' % (Tagestour inkl. Heimfahrt ab ' + einst.tagestourGruenAb + ' %) · 🟡 ab ' + einst.gelbAb + ' % · 🔴 darunter · 🔵 Preis abklären (ohne Preis)'));
     Object.keys(state.auftraege || {}).map((k) => state.auftraege[k]).filter(aktivAuftrag).forEach((a) => {
       box.appendChild(el('div', 'color:#1f5fa8;font-weight:bold', '🔙 Anschluss-Suche ab ' + (a.ort || 'Entladeort') + (a.tour ? ' (' + a.tour + ')' : '') +
-        (istNah(a) ? ' · jede Richtung' : ' · Richtung ' + heimName() + ' + 🟢/🥇 woandershin') +
-        ' · frei ab ' + wann(a.ende) + ' · ' + (a.letzte ? (istNah(a) ? (a.richtung || 0) + ' Angebote ab dort, ' : (a.richtung || 0) + ' Richtung ' + heimName() + ', ') + (a.gefunden || 0) + ' gemeldet · zuletzt ' + uhrzeit(a.letzte) : 'startet gleich') +
+        (istNah(a) ? ' · jede Richtung' : ' · Richtung ' + zielNameVon(a) + ' + 🟢/🥇 woandershin') + (a.manuell ? ' · selbst eingegeben' : '') +
+        ' · frei ab ' + wann(a.ende) + ' · ' + (a.letzte ? (istNah(a) ? (a.richtung || 0) + ' Angebote ab dort, ' : (a.richtung || 0) + ' Richtung ' + zielNameVon(a) + ', ') + (a.gefunden || 0) + ' gemeldet · zuletzt ' + uhrzeit(a.letzte) : 'startet gleich') +
         (a.fehler ? ' · ⚠️ ' + a.fehler : '') + (imDienst() ? '' : ' · ruht außerhalb der Arbeitszeit')));
     });
     if (folgetourAktiv()) box.appendChild(el('div', 'color:#2e7d32;font-weight:bold', '✔ Folgetour-Modus: heute geladene Touren rechnen mit ' + einst.folgetourAnteil + ' % Tagessatz (' + euro(einst.fixkostenProTag * einst.folgetourAnteil / 100) + ') – bis Mitternacht'));

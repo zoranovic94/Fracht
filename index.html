@@ -482,6 +482,18 @@ body.karten-an .spalten, body.karten-an #liste { display: none; }
 .gruppe.rw-leiste { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--fg);
   background: color-mix(in srgb, #1f6fd1 13%, var(--surface)); }
 .gruppe.rw-leiste span { min-width: 0; }
+/* 7.1: eigener Reiter „🔙 Rücktouren“ – die blaue Leiste führt hin */
+.gruppe.rw-leiste .rw-zeigen { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 0; cursor: pointer; }
+.gruppe.rw-leiste .rw-zeigen u { text-decoration: none; color: #1f6fd1; font-weight: 700; white-space: nowrap; }
+.rw-eingabe { margin: 10px 10px 8px; border-radius: 14px; background: var(--surface); box-shadow: var(--karte-schatten); padding: 12px 12px 12px; }
+.rw-eingabe h3 { margin: 0 0 2px; font-size: 15px; }
+.rw-eingabe p { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
+.rw-eingabe label { display: block; font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 8px 0 3px; }
+.rw-eingabe input { box-sizing: border-box; width: 100%; font: inherit; font-size: 16px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--fg); }
+.rw-eingabe .rw-zeile { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.rw-eingabe button.rw-start { width: 100%; margin-top: 12px; border: 0; border-radius: 12px; padding: 12px; font: 700 15px var(--font); color: #fff; background: #1f6fd1; cursor: pointer; }
+.rw-eingabe button.rw-start[disabled] { opacity: .6; }
+.gruppe.rw-kopf { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--fg); background: color-mix(in srgb, #1f6fd1 9%, var(--surface)); }
 .trend.rueckweg { background: #1f6fd1; color: #fff; }
 .trend.angenommen { background: #1e8e4a; color: #fff; }
 /* 6.0: 🤏 knapp unter der Grenze – still gemeldet, mit Preisvorschlag zum Nachverhandeln */
@@ -587,6 +599,7 @@ window.startTonSpielen = function (ctx, puffer, wann) {
 <div class="ueberblick" id="ueberblick" hidden></div>
 <div class="beispiel" id="beispiel">Beispieldaten mit erfundenen Firmen. Tippe oben auf ⚙ und trag deinen Kanal ein, dann erscheinen hier deine echten Touren vom Fracht-Wächter.</div>
 
+<div class="rw-eingabe" id="rw-eingabe" hidden></div>
 <main class="tabelle" id="tabelle">
   <div class="spalten" aria-hidden="true"><span></span><span>Start</span><span></span><span>Ziel</span><span class="c-le" title="Lade-/Entladestellen"><svg class="le-symbol" viewBox="0 0 14 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.5V4.5M1.2 7.3L4 4.2l2.8 3.1"/><path d="M10 1.5v10M7.2 8.7l2.8 3.1 2.8-3.1"/></svg></span><span class="c-km">km</span><span>Preis</span></div>
   <div id="liste"></div>
@@ -738,7 +751,7 @@ function angeboteAus(ereignisse) {
 
 <script>
 (function () {
-  const APP_VERSION = '7.0 (1.12.)';
+  const APP_VERSION = '7.1 (2.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -991,7 +1004,10 @@ function angeboteAus(ereignisse) {
   }
   // Symbol vor der Prozentzahl – damit 🥇 Gold und 🟡 geht so auf einen Blick zu unterscheiden sind
   const FARB_SYMBOL = { gold: '🥇', gruen: '🟢', gelb: '🟡', rot: '🔴' };
-  const REITER = [['alle', 'Alle'], ['lalie', '☀️ Heute La-Lie'], ['mlalie', '🌅 Morgen La-Lie'], ['heute', '⚡ Heute laden'], ['morgen', '📅 Ab morgen'], ['preis', '🔵 Preis abklären']];
+  const REITER = [['alle', 'Alle'], ['lalie', '☀️ Heute La-Lie'], ['mlalie', '🌅 Morgen La-Lie'], ['heute', '⚡ Heute laden'], ['morgen', '📅 Ab morgen'], ['preis', '🔵 Preis abklären'], ['rueck', '🔙 Rücktouren']];
+  // 7.1: Rücktouren (🔙, ab dem Entladeort einer angenommenen Tour gerechnet) stehen nur in ihrem eigenen Reiter –
+  // der erscheint, sobald es welche gibt oder eine Anschluss-Suche läuft
+  const reiterSichtbar = () => REITER; // ab 7.1 immer da – oben drin kann man eine eigene Rücktour-Suche starten
   // La-Lie an einem Tag (0 = heute, 1 = morgen): an dem Tag laden und bis 5 Uhr am Morgen danach abgeladen
   // Lade- oder Entladezeit nicht angegeben → nie La-Lie (man weiß nicht, wann man fertig ist)
   const zeitUnklar = (a) => !!((a.laden && a.laden.unklar) || (a.entladen && a.entladen.unklar));
@@ -1012,7 +1028,12 @@ function angeboteAus(ereignisse) {
     // Ältere Meldungen: nach der Art der Tour (☀️ heute leer, 🌙 Nacht, 🔁 Nacht und zurück)
     return a.art === 'Heute leer' || a.art === 'Nacht' || a.art === 'Nacht und zurück';
   }
-  const imReiter = (k) => (k === 'alle' ? angebote : k === 'lalie' ? angebote.filter(istLaLie) : k === 'mlalie' ? angebote.filter(istMorgenLaLie) : angebote.filter((a) => a.kanal === k));
+  const imReiter = (k) => {
+    if (k === 'rueck') return angebote.filter((a) => a.rueckweg);
+    const normal = angebote.filter((a) => !a.rueckweg);
+    return k === 'alle' ? normal : k === 'lalie' ? normal.filter(istLaLie) : k === 'mlalie' ? normal.filter(istMorgenLaLie) : normal.filter((a) => a.kanal === k);
+  };
+  const zeigeRueckReiter = () => { reiter = 'rueck'; schreib('reiter3', reiter); zeigeReiter(); zeigeListe(); try { window.scrollTo(0, 0); } catch (e) { /* egal */ } };
   // Einmalig ab 3.4: beste Touren (höchste Deckung) oben – danach frei wählbar
   if (lies('sortBeste34', '') !== '1') { sortierung = 'deckung'; schreib('sort', sortierung); schreib('sortBeste34', '1'); }
   $('sortierung').value = sortierung;
@@ -1033,7 +1054,9 @@ function angeboteAus(ereignisse) {
 
   function zeigeReiter() {
     const box = $('reiter'); box.textContent = '';
-    REITER.forEach(([k, name]) => {
+    const sichtbar = reiterSichtbar();
+    if (!sichtbar.some((r) => r[0] === reiter)) { reiter = 'alle'; schreib('reiter3', reiter); }
+    sichtbar.forEach(([k, name]) => {
       const n = imReiter(k).length;
       box.appendChild(h('button', { type: 'button', role: 'tab', 'aria-selected': String(reiter === k), onclick: () => { reiter = k; schreib('reiter3', k); zeigeReiter(); zeigeListe(); } },
         name, h('b', { class: 'num' + (imReiter(k).some(istNeu) ? ' hat-neu' : ''), text: String(n) })));
@@ -1056,9 +1079,10 @@ function angeboteAus(ereignisse) {
     if (!s0 || offen) return;
     const dx = e.changedTouches[0].clientX - s0.x, dy = e.changedTouches[0].clientY - s0.y;
     if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 2 || Date.now() - s0.t > 700) return;
-    const i = REITER.findIndex((r) => r[0] === reiter), neu = i + (dx < 0 ? 1 : -1);
-    if (neu < 0 || neu >= REITER.length) return;
-    reiter = REITER[neu][0]; schreib('reiter3', reiter);
+    const RS = reiterSichtbar();
+    const i = RS.findIndex((r) => r[0] === reiter), neu = i + (dx < 0 ? 1 : -1);
+    if (neu < 0 || neu >= RS.length) return;
+    reiter = RS[neu][0]; schreib('reiter3', reiter);
     zeigeReiter(); zeigeListe();
     const ziel = kartenAnsicht ? $('uebersicht') : $('liste');
     ziel.classList.remove('von-rechts', 'von-links'); void ziel.offsetWidth; ziel.classList.add(dx < 0 ? 'von-rechts' : 'von-links');
@@ -1203,6 +1227,7 @@ function angeboteAus(ereignisse) {
     box.hidden = !box.children.length;
   }
   function zeigeListe() {
+    try { rwEingabeZeigen(); } catch (e) { /* egal */ }
     const alleImReiter = imReiter(reiter);
     zeigeUeberblick(alleImReiter);
     const l = sortiere(farbFilter ? alleImReiter.filter((a) => a.farbe === farbFilter) : alleImReiter);
@@ -1212,8 +1237,9 @@ function angeboteAus(ereignisse) {
     else if (live) { const z = pcZustand(); if (z.dienst && (z.art === 'aus' || z.art === 'warn')) box.appendChild(h('div', { class: 'pc-warnung' + (z.art === 'warn' ? ' warn' : ''), role: 'status', text: '⚠️ ' + z.lang })); }
     if (live) aktiveAuftraege().forEach((x) => {
       const n = gefundenFuer(x.id), st = rwStatus(x);
+      const txt = '🔙 Rücktouren ab ' + x.ort + (x.manuell && x.zielName ? ' → ' + x.zielName : '') + ' · ' + (n ? n + ' gefunden' : 'noch nichts gefunden') + ' · ' + (x.ok ? '✓ PC sucht' : st.warn ? '⚠️ PC antwortet nicht' : '… wird geschickt');
       box.appendChild(h('div', { class: 'gruppe rw-leiste' },
-        h('span', { text: '🔙 Rückweg ab ' + x.ort + ' · ' + (n ? n + ' gefunden' : 'noch nichts gefunden') + ' · ' + (x.ok ? '✓ PC sucht' : st.warn ? '⚠️ PC antwortet nicht' : '… wird geschickt') }),
+        reiter === 'rueck' ? h('span', { text: txt }) : h('button', { type: 'button', class: 'rw-zeigen', onclick: zeigeRueckReiter }, txt + ' · ', h('u', { text: 'anzeigen ›' })),
         h('button', { type: 'button', class: 'allegesehen', onclick: () => rueckwegBeenden(x.id) }, 'Beenden')));
     });
     if (live && new Date().getHours() >= 18 && lies('rbGesehen', '') !== tagKey() && Object.keys(tagLesen()).length) {
@@ -1221,7 +1247,24 @@ function angeboteAus(ereignisse) {
         h('button', { type: 'button', class: 'rb-auf', onclick: () => { schreib('rbGesehen', tagKey()); rueckblick(); zeigeListe(); } }, '📊 Tagesrückblick ansehen'),
         h('button', { type: 'button', class: 'allegesehen', 'aria-label': 'Hinweis schließen', onclick: () => { schreib('rbGesehen', tagKey()); zeigeListe(); } }, '✕')));
     }
-    if (!l.length) box.appendChild(h('div', { class: 'leer', text: reiter === 'lalie' ? 'Gerade keine Tour, die heute geladen und bis 5 Uhr morgen früh abgeladen werden kann. Neue erscheinen hier automatisch.' : reiter === 'mlalie' ? 'Gerade keine Tour, die morgen geladen und bis 5 Uhr übermorgen früh abgeladen werden kann. Neue erscheinen hier automatisch.' : live ? 'Gerade keine Angebote in diesem Reiter. Neue Meldungen vom Fracht-Wächter erscheinen hier automatisch.' : 'Keine Angebote.' }));
+    if (!l.length) box.appendChild(h('div', { class: 'leer', text: reiter === 'rueck' ? (aktiveAuftraege().length ? 'Der PC sucht gerade ab dem Entladeort – Rücktouren erscheinen hier, sobald er welche findet.' : 'Noch keine Rücktouren. Oben deinen Abladeort eingeben – oder bei einer Tour aus der Liste unten auf „✅ Angenommen – Anschlusstour suchen“ tippen.') : reiter === 'lalie' ? 'Gerade keine Tour, die heute geladen und bis 5 Uhr morgen früh abgeladen werden kann. Neue erscheinen hier automatisch.' : reiter === 'mlalie' ? 'Gerade keine Tour, die morgen geladen und bis 5 Uhr übermorgen früh abgeladen werden kann. Neue erscheinen hier automatisch.' : live ? 'Gerade keine Angebote in diesem Reiter. Neue Meldungen vom Fracht-Wächter erscheinen hier automatisch.' : 'Keine Angebote.' }));
+    // 🔙 Rücktouren: nach angenommener Tour gruppiert (bei zwei LKW können zwei Suchen laufen)
+    if (reiter === 'rueck' && l.length) {
+      const neuL = l.filter(istNeu);
+      if (neuL.length) box.appendChild(h('div', { class: 'gruppe frisch' }, neuL.length + (neuL.length === 1 ? ' neue Rücktour' : ' neue Rücktouren') + ' (mit NEU markiert)',
+        h('button', { type: 'button', class: 'allegesehen', onclick: () => { neuL.forEach(alsGelesen); zeigeReiter(); zeigeListe(); } }, '✓ alle gesehen')));
+      const gruppen = new Map();
+      l.forEach((a) => { const k = a.rueckZuId || '?'; if (!gruppen.has(k)) gruppen.set(k, []); gruppen.get(k).push(a); });
+      gruppen.forEach((liste, k) => {
+        const x = auftraege[k];
+        const kopf = x ? '🔙 Ab ' + x.ort + (x.manuell ? (x.zielName ? ' Richtung ' + x.zielName : '') + ' · eigene Tour' : ' · nach deiner Tour ' + x.tour) + ' · frei ab ' + wannKurz(x.ende) + (auftragAktiv(x) ? '' : ' · Suche beendet')
+          : (liste[0].rueckwegText || '🔙 Weitere Rücktouren');
+        if (gruppen.size > 1 || !x || !auftragAktiv(x)) box.appendChild(h('div', { class: 'gruppe rw-kopf', text: kopf + ' (' + liste.length + ')' }));
+        liste.forEach((a) => box.appendChild(zeile(a)));
+      });
+      $('anzahl').textContent = l.length + (l.length === 1 ? ' Rücktour' : ' Rücktouren');
+      return;
+    }
     // „Beste zuerst“: eine durchgehende Liste, beste Tour ganz oben – neue sind nur mit NEU markiert
     if (sortierung === 'deckung') {
       const neuL = l.filter(istNeu);
@@ -1301,7 +1344,7 @@ function angeboteAus(ereignisse) {
   // Bis 100 km: Anschlusstouren in jede Richtung · weiter weg: Richtung Heimat + 🟢/🥇 in andere Richtungen (rechnet der Wächter ab 12.7)
   const OHNE_SUCHE_KM = 30;
   const heimKmVon = (x) => (x && x.heimKm != null ? x.heimKm : (x && isFinite(x.lat) ? kmLuft(x, HEIM) : 999));
-  const sucheArt = (x) => (heimKmVon(x) <= HEIM_KM ? 'in jede Richtung' : 'Richtung ' + HEIM_NAME + ' + 🟢/🥇 woandershin');
+  const sucheArt = (x) => (heimKmVon(x) <= HEIM_KM ? 'in jede Richtung' : 'Richtung ' + ((x && x.zielName) || HEIM_NAME) + ' + 🟢/🥇 woandershin');
   function kmLuft(p, q) {
     const r = Math.PI / 180, dLat = (q.lat - p.lat) * r, dLon = (q.lon - p.lon) * r;
     const x = Math.sin(dLat / 2) ** 2 + Math.cos(p.lat * r) * Math.cos(q.lat * r) * Math.sin(dLon / 2) ** 2;
@@ -1393,6 +1436,131 @@ function angeboteAus(ereignisse) {
       }
       auftraegeMerken(); zeigeListe(); if (offen) { const a = angebote.find((b) => b.id === offen.id); if (a) oeffne(a); }
     } finally { nahNachholenLaeuft = false; }
+  }
+  // ---------- 7.1: eigene Rücktour-Suche (Reiter „🔙 Rücktouren“) – für Touren, die du selbst in Timocom gefunden hast ----------
+  // Abladeort + frei ab + Rücktour-Ziel (PLZ, leer = Duisburg) → der Wächter am PC (ab 12.8) sucht ab dort wie nach „Angenommen“.
+  const PLZ_BEREICH = { '01': 'Dresden', '02': 'Bautzen', '03': 'Cottbus', '04': 'Leipzig', '06': 'Halle (Saale)', '07': 'Gera', '08': 'Zwickau', '09': 'Chemnitz',
+    '10': 'Berlin', '12': 'Berlin', '13': 'Berlin', '14': 'Potsdam', '15': 'Frankfurt (Oder)', '16': 'Oranienburg', '17': 'Neubrandenburg', '18': 'Rostock', '19': 'Schwerin',
+    '20': 'Hamburg', '21': 'Hamburg', '22': 'Hamburg', '23': 'Lübeck', '24': 'Kiel', '25': 'Itzehoe', '26': 'Oldenburg', '27': 'Bremerhaven', '28': 'Bremen', '29': 'Celle',
+    '30': 'Hannover', '31': 'Hildesheim', '32': 'Herford', '33': 'Bielefeld', '34': 'Kassel', '35': 'Gießen', '36': 'Fulda', '37': 'Göttingen', '38': 'Braunschweig', '39': 'Magdeburg',
+    '40': 'Düsseldorf', '41': 'Mönchengladbach', '42': 'Wuppertal', '44': 'Dortmund', '45': 'Essen', '46': 'Oberhausen', '47': 'Duisburg', '48': 'Münster', '49': 'Osnabrück',
+    '50': 'Köln', '51': 'Köln', '52': 'Aachen', '53': 'Bonn', '54': 'Trier', '55': 'Mainz', '56': 'Koblenz', '57': 'Siegen', '58': 'Hagen', '59': 'Hamm',
+    '60': 'Frankfurt am Main', '61': 'Bad Homburg', '63': 'Offenbach am Main', '64': 'Darmstadt', '65': 'Wiesbaden', '66': 'Saarbrücken', '67': 'Ludwigshafen am Rhein', '68': 'Mannheim', '69': 'Heidelberg',
+    '70': 'Stuttgart', '71': 'Böblingen', '72': 'Tübingen', '73': 'Göppingen', '74': 'Heilbronn', '75': 'Pforzheim', '76': 'Karlsruhe', '77': 'Offenburg', '78': 'Villingen-Schwenningen', '79': 'Freiburg im Breisgau',
+    '80': 'München', '81': 'München', '82': 'Fürstenfeldbruck', '83': 'Rosenheim', '84': 'Landshut', '85': 'Ingolstadt', '86': 'Augsburg', '87': 'Kempten', '88': 'Ravensburg', '89': 'Ulm',
+    '90': 'Nürnberg', '91': 'Erlangen', '92': 'Amberg', '93': 'Regensburg', '94': 'Passau', '95': 'Bayreuth', '96': 'Bamberg', '97': 'Würzburg', '98': 'Suhl', '99': 'Erfurt' };
+  // Stadt oder PLZ → { lat, lon, name, plz }
+  async function ortOderPlz(text) {
+    const t = String(text || '').trim().replace(/\s+/g, ' ');
+    if (!t) return null;
+    // „47228 Duisburg“ / „Duisburg 47228“: der Stadtname ist zuverlässiger
+    const mitStadt = /^(\d{5}) (\D.+)$/.exec(t) || /^(\D.+?) (\d{5})$/.exec(t);
+    if (mitStadt) { const zuerstPlz = /^\d/.test(mitStadt[1]); const k = await ortFuerEingabe(zuerstPlz ? mitStadt[2] : mitStadt[1]); return k ? Object.assign(k, { plz: zuerstPlz ? mitStadt[1] : mitStadt[2] }) : null; }
+    if (/^\d{5}$/.test(t)) {
+      for (let v = 0; v < 3; v++) {
+        try {
+          const r = await fetch('https://photon.komoot.io/api/?q=' + t + '&limit=10&lang=de');
+          if (r.ok) {
+            const j = await r.json();
+            const f = (j.features || []).find((x) => x.properties && x.properties.countrycode === 'DE' && x.properties.osm_value === 'postcode' && x.properties.name === t)
+              || (j.features || []).find((x) => x.properties && x.properties.countrycode === 'DE' && x.properties.postcode === t);
+            if (!f) return null;
+            return { lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], name: f.properties.city || f.properties.district || f.properties.name || t, plz: t };
+          }
+        } catch (e) { /* nochmal */ }
+        await new Promise((ok) => setTimeout(ok, 2000));
+      }
+      return null;
+    }
+    if (/^\d{2,4}$/.test(t)) {
+      const stadt = PLZ_BEREICH[t.slice(0, 2)];
+      if (!stadt) return null;
+      const k = await ortFuerEingabe(stadt);
+      return k ? { lat: k.lat, lon: k.lon, name: 'PLZ ' + t.slice(0, 2) + ' (' + stadt + ')', plz: '' } : null;
+    }
+    return ortFuerEingabe(t);
+  }
+  // Stadtname → Ort. Bei gleichen Namen gewinnt die größere, dann die nähere Stadt: „Frankfurt“ = Frankfurt am Main (nicht das Dorf in Bayern),
+  // „Mülheim“ = Mülheim an der Ruhr. Der gefundene Name wird angezeigt, damit man sieht, was genommen wurde.
+  async function ortFuerEingabe(t) {
+    const norm = (x) => String(x || '').toLowerCase().replace(/[^a-zäöüß]/g, '');
+    for (let v = 0; v < 3; v++) {
+      try {
+        const r = await fetch('https://photon.komoot.io/api/?q=' + encodeURIComponent(t) + '&limit=15&lang=de&osm_tag=place');
+        if (r.ok) {
+          const j = await r.json();
+          let k = (j.features || []).filter((x) => x.properties && x.properties.countrycode === 'DE').map((x) => ({
+            lat: x.geometry.coordinates[1], lon: x.geometry.coordinates[0], name: x.properties.name || t, rang: ORTSRANG[x.properties.osm_value] ?? 7,
+            passt: norm(x.properties.name) === norm(t) || norm(x.properties.name).startsWith(norm(t)) }));
+          if (k.some((x) => x.passt)) k = k.filter((x) => x.passt);
+          k.forEach((x) => { x.km = kmZwischen(HEIM, x); });
+          k.sort((x, y) => x.rang - y.rang || x.km - y.km);
+          return k[0] ? { lat: k[0].lat, lon: k[0].lon, name: k[0].name, plz: '' } : null;
+        }
+      } catch (e) { /* nochmal */ }
+      await new Promise((ok) => setTimeout(ok, 1500));
+    }
+    return null;
+  }
+  const zweistellig = (n) => String(n).padStart(2, '0');
+  const alsEingabeZeit = (ms) => { const d = new Date(ms); return d.getFullYear() + '-' + zweistellig(d.getMonth() + 1) + '-' + zweistellig(d.getDate()) + 'T' + zweistellig(d.getHours()) + ':' + zweistellig(d.getMinutes()); };
+  function freiAbVorschlag() {
+    const d = new Date();
+    if (d.getHours() < 14) { d.setHours(17, 0, 0, 0); return d.getTime(); }
+    d.setDate(d.getDate() + 1); d.setHours(12, 0, 0, 0); return d.getTime();
+  }
+  let rwEingabeFertig = false;
+  function rwEingabeZeigen() {
+    const box = $('rw-eingabe');
+    if (!box) return;
+    box.hidden = reiter !== 'rueck';
+    if (box.hidden || rwEingabeFertig) return;
+    rwEingabeFertig = true;
+    const ort = h('input', { type: 'text', id: 'rw-ort', autocomplete: 'off', placeholder: 'Stadt oder PLZ, z. B. Frankfurt' });
+    const frei = h('input', { type: 'datetime-local', id: 'rw-frei', value: alsEingabeZeit(freiAbVorschlag()) });
+    const ziel = h('input', { type: 'text', id: 'rw-ziel', inputmode: 'numeric', autocomplete: 'off', placeholder: 'leer = Duisburg' });
+    const los = h('button', { type: 'submit', class: 'rw-start' }, '🔍 Rücktour-Suche starten');
+    const form = h('form', { onsubmit: (e) => { e.preventDefault(); rwSucheStarten(ort, frei, ziel, los); } },
+      h('h3', { text: '🔙 Rücktour für eine eigene Tour suchen' }),
+      h('p', { text: 'Tour selbst in Timocom gefunden? Abladeort eingeben – der PC sucht dann ab dort, wie nach „Angenommen“.' }),
+      h('label', { for: 'rw-ort', text: 'Abladeort (Stadt oder PLZ)' }), ort,
+      h('div', { class: 'rw-zeile' },
+        h('div', null, h('label', { for: 'rw-frei', text: 'Frei ab' }), frei),
+        h('div', null, h('label', { for: 'rw-ziel', text: 'Rücktour nach (PLZ)' }), ziel)),
+      los);
+    box.appendChild(form);
+  }
+  async function rwSucheStarten(ortEl, freiEl, zielEl, los) {
+    const ortText = ortEl.value.trim(), zielText = zielEl.value.trim();
+    if (!ortText) { hinweis('Bitte den Abladeort eingeben (Stadt oder PLZ).'); ortEl.focus(); return; }
+    if (!lies('kanal', '')) { hinweis('Erst in den Einstellungen deinen Kanal eintragen.'); return; }
+    if (pcStand && Number(pcStand.v) && Number(pcStand.v) < 12.8) { hinweis('Dafür braucht der PC den Fracht-Wächter 12.8 – bitte am PC aktualisieren (grüner Knopf in der Box).', 8000); return; }
+    los.disabled = true; los.textContent = '… suche Ort';
+    try {
+      const o = await ortOderPlz(ortText);
+      if (!o) { hinweis('„' + ortText + '“ finde ich gerade nicht auf der Karte – bitte den Stadtnamen eingeben (z. B. „Frankfurt“) und nochmal tippen.', 7000); return; }
+      let z = null;
+      if (zielText) {
+        z = await ortOderPlz(zielText);
+        if (!z) { hinweis('Das Rücktour-Ziel „' + zielText + '“ finde ich nicht – bitte 2- oder 5-stellige PLZ oder eine Stadt eingeben.', 6000); return; }
+      }
+      let ende = new Date(freiEl.value).getTime();
+      if (!isFinite(ende) || ende < Date.now()) ende = Date.now();
+      const id = 'm' + Date.now().toString(36);
+      const zielName = z ? (z.plz ? 'PLZ ' + z.plz + ' (' + z.name + ')' : z.name) : '';
+      const d = { typ: 'an', id: id, tour: 'Eigene Tour nach ' + o.name, ort: o.name, plz: o.plz || '', lat: Number(o.lat.toFixed(4)), lon: Number(o.lon.toFixed(4)), ende: ende, manuell: true };
+      if (z) Object.assign(d, { zielLat: Number(z.lat.toFixed(4)), zielLon: Number(z.lon.toFixed(4)), zielName: zielName });
+      los.textContent = '… schicke an den PC';
+      await auftragSenden(d);
+      auftraege[id] = { id: id, tour: d.tour, ort: o.name, lat: o.lat, lon: o.lon, ende: ende, seit: Date.now(), ok: 0, aus: 0, grundAus: '', manuell: true,
+        zielName: zielName, zielLat: z ? z.lat : null, zielLon: z ? z.lon : null, heimKm: kmLuft(o, z || HEIM) };
+      auftraegeMerken();
+      ortEl.value = '';
+      zeigeReiter(); zeigeListe();
+      hinweis('Der PC sucht jetzt Rücktouren ab ' + o.name + ' ' + sucheArt(auftraege[id]) + ' (frei ab ' + wannKurz(ende) + '). Treffer erscheinen hier und kommen mit 🔙.', 7000);
+    } catch (e) {
+      hinweis('Konnte die Suche nicht an den PC schicken – hat das Handy Internet? Bitte nochmal versuchen.', 6000);
+    } finally { los.disabled = false; los.textContent = '🔍 Rücktour-Suche starten'; }
   }
   async function rueckwegBeenden(id) {
     const x = auftraege[id];
