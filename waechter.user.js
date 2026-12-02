@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      13.0
+// @version      13.1
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -180,7 +180,41 @@
   // bis ein neuer Token in den Einstellungen steht.
   function tokenRoh() { try { return String(einst.ntfyToken || '').trim(); } catch (e) { return ''; } }
   function tokenKaputt() { try { return !!tokenRoh() && localStorage.getItem('mzw_ntfyTokenKaputt') === tokenRoh(); } catch (e) { return false; } }
-  function ntfyToken() { return tokenKaputt() ? '' : tokenRoh(); }
+  // 🆘 13.1 Notbetrieb: Ist das Tageskontingent des ntfy-Kontos aufgebraucht (2.12.: 2.500 von 2.500 schon um 15:34 Uhr), lehnt ntfy
+  // bis zum Zurücksetzen ALLES ab – Touren, Lebenszeichen, Warnungen. Dann gehen bis dahin nur noch die wichtigen Meldungen raus
+  // (🥇/🟢/☀️ mit Preis, Warnungen, Lebenszeichen), und zwar ohne Konto (eigenes kleines Kontingent je Internetanschluss, ca. 250/Tag).
+  // Stille Touren, Löschen und „Warum“ pausieren so lange.
+  function notBis() { try { return Number(localStorage.getItem('mzw_ntfyNotBis')) || 0; } catch (e) { return 0; } }
+  function notbetrieb() { return Date.now() < notBis(); }
+  let kontingentT = 0;
+  async function kontingentPruefen() {
+    const t = tokenRoh();
+    if (!t || tokenKaputt() || !origFetch || CONFIG.TESTMODUS) return notbetrieb();
+    if (notbetrieb() || Date.now() - kontingentT < 60 * 1000) return notbetrieb();
+    kontingentT = Date.now();
+    try {
+      const r = await meinFetch(CONFIG.NTFY_SERVER + '/v1/account', { headers: { 'Authorization': 'Bearer ' + t } });
+      if (!r.ok) return false;
+      const j = await r.json();
+      if (!(j && j.stats && j.limits && j.limits.messages > 0 && j.stats.messages_remaining === 0)) return false;
+      const reset = (j.stats.reset_at || 0) * 1000;
+      const bis = reset > Date.now() ? reset + 60 * 1000 : Date.now() + 60 * 60 * 1000;
+      try { localStorage.setItem('mzw_ntfyNotBis', String(bis)); } catch (e) { /* egal */ }
+      try { state.ntfyServer = null; } catch (e) { /* egal */ }
+      let schonGesagt = false;
+      try { schonGesagt = localStorage.getItem('mzw_ntfyNotGesagt') === String(bis); localStorage.setItem('mzw_ntfyNotGesagt', String(bis)); } catch (e) { /* egal */ }
+      if (!schonGesagt) {
+        const uhr = new Date(bis).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+        sende('Mitteilungs-Kontingent für heute aufgebraucht',
+          'Heute sind alle ' + j.limits.messages + ' Mitteilungen deines ntfy-Abos verbraucht. Bis ' + uhr + ' Uhr kommen nur noch die wichtigen Touren ' +
+          '(🥇 Gold, 🟢 Grün, ☀️ heute Laden und Liefern mit Preis) und Warnungen – alles andere pausiert so lange.', 4, 'warning');
+      }
+      try { ntfyStandHolen(); } catch (e) { /* egal */ }
+      try { zeichne(); } catch (e) { /* egal */ }
+      return true;
+    } catch (e) { return false; }
+  }
+  function ntfyToken() { return tokenKaputt() || notbetrieb() ? '' : tokenRoh(); }
   function tokenAbgelehnt() {
     const t = tokenRoh();
     if (!t || tokenKaputt()) return;
@@ -194,7 +228,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '13.0';
+  const WAECHTER_VERSION = '13.1';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -205,7 +239,7 @@
   const ntfyLimit = () => (state && state.ntfyServer && state.ntfyServer.grenze) || (ntfyToken() ? 2500 : 250);
   const ntfyReserve = () => ntfyLimit() - 60; // die letzten 60 Nachrichten bleiben für neue Angebote, Löschen pausiert
   const sammelAktiv = () => { try { return Number(einst.preisSammelMin) > 0 && !ntfyToken(); } catch (e) { return false; } };
-  function sende(titel, text, prio, tag, extra) {
+  function sende(titel, text, prio, tag, extra, wichtig) {
     const nachricht = Object.assign({
       topic: CONFIG.NTFY_KANAL,
       title: titel,
@@ -215,6 +249,9 @@
     }, extra || {});
     try { const logo = String(einst.logoUrl || '').trim(); if (/^https?:\/\/\S+$/i.test(logo)) nachricht.icon = logo; } catch (e) { /* Login-Seite: keine Einstellungen */ }
     try { if (einst.kuerzenFuerGoogle !== false) passendMachen(nachricht); } catch (e) { passendMachen(nachricht); }
+    // 🆘 Notbetrieb: stille Touren (unter Stufe 4) gehen gar nicht erst raus – „wichtig“ zählt auch, wenn die App offen ist (dann Stufe 2)
+    const unwichtig = () => notbetrieb() && !wichtig && (nachricht.priority || 3) < 4 && /→/.test(String(titel));
+    if (unwichtig()) { if (CONFIG.TESTMODUS) (window.__mzwTestLog = window.__mzwTestLog || []).push({ entfallen: titel }); return Promise.resolve(true); }
     if (CONFIG.TESTMODUS) {
       console.log('[Fracht-Wächter TEST]', titel + '\n' + text, extra || '');
       (window.__mzwTestLog = window.__mzwTestLog || []).push(nachricht);
@@ -228,8 +265,16 @@
       .then((r) => {
         // Token abgelehnt: ab jetzt ohne Token und diese Meldung gleich nochmal ohne Token schicken
         if ((r.status === 401 || r.status === 403) && ntfyToken()) { tokenAbgelehnt(); return versuch(rest); }
-        if (r.status === 429) { try { ntfyStandHolen(); } catch (e) { /* egal */ } }
-        if (r.status === 429 && rest > 0) return new Promise((ok) => setTimeout(ok, 8000)).then(() => versuch(rest - 1));
+        if (r.status === 429) {
+          // Tageskontingent des Kontos leer? Dann ab sofort Notbetrieb: Wichtiges ohne Konto, der Rest entfällt
+          const warNot = notbetrieb();
+          return kontingentPruefen().then((not) => {
+            if (not && unwichtig()) return true;
+            if (not && !warNot) return rest > 0 ? versuch(rest - 1) : false; // gerade umgeschaltet: gleich nochmal, jetzt ohne Konto
+            try { ntfyStandHolen(); } catch (e) { /* egal */ }
+            return rest > 0 ? new Promise((ok) => setTimeout(ok, 8000)).then(() => versuch(rest - 1)) : false;
+          });
+        }
         return r.ok;
       })
       .catch((e) => { console.warn('[Fracht-Wächter] Push fehlgeschlagen', e); return false; });
@@ -1109,7 +1154,7 @@
           const fa = FARBEN[farbeVon(n.b, rueckFuerFarbe(n))];
           const sid = sequenzId(n.o);
           await sende(m.mitFarbe ? '⭐ Top ' + (i + 1) + ' · ' + m.titel : (fa ? fa.symbol : '❔') + ' ' + artSymbol(kat) + '⭐ Top ' + (i + 1) + ' · ' + m.titel, m.text, Math.min(prioVon(n, fa), 4), einst.kompakt ? '' : 'star',
-            Object.assign({ topic: kanalFuer(n.b), sequence_id: sid }, appKlick(sid, n.b, n), m.extra));
+            Object.assign({ topic: kanalFuer(n.b), sequence_id: sid }, appKlick(sid, n.b, n), m.extra), prioRoh(n, fa) >= 4);
           merke(n, kanalFuer(n.b), sid, suchSchluessel(state.letzteAnfrage.searchFilter || {}));
           gesendet++;
           await warte(800);
@@ -2129,8 +2174,9 @@
   const istMorgenLaLie = (b) => laLieAm(b, 1);
   // Ton nur noch bei La-Lie-Touren – alles andere kommt still (Stufe 2: steht in ntfy, aber ohne Ton und Vibration):
   //   ☀️ Heute La-Lie → Stufe 5 (in ntfy: LKW-Signal) · 🌅 Morgen La-Lie → Stufe 4 (Hinweiston) · Rest → Stufe 2
-  function prioVon(n, fa) {
-    if (appIstOffen()) return 2;
+  function prioVon(n, fa) { return appIstOffen() ? 2 : prioRoh(n, fa); }
+  // Stufe ohne Rücksicht darauf, ob die App gerade offen ist (für den Notbetrieb: was ist wichtig?)
+  function prioRoh(n, fa) {
     if (n && n.knapp) return 2; // 🤏 knapp: still – erst nachverhandeln
     if (n && n.neuEingestellt) return 2; // ♻️ schon einmal gemeldet, nur neu eingestellt: still
     if (n && n.still) return 2; // nur neu bewertet (z. B. andere Farbe): still
@@ -3036,6 +3082,7 @@
   }
 
   function loesche(id, e, grund) {
+    if (notbetrieb()) return false; // 🆘 Notbetrieb: nichts löschen – später nochmal
     if (ntfyHeute() + e.k.length > ntfyReserve()) return false; // Tageslimit schonen – später nochmal
     e.k.forEach((k) => {
       zaehleNtfy();
@@ -3160,7 +3207,7 @@
       const sid = sequenzId(n.o);
       const versuche = (n.sendVersuche || 0) + 1;
       sende(m.mitFarbe ? m.titel : (fa ? fa.symbol : '❔') + ' ' + artSymbol(n.b.kategorie) + pokal + m.titel, m.text, prioVon(n, fa), (einst.kompakt || m.mitFarbe) ? '' : 'articulated_lorry',
-        Object.assign({ topic: kanalFuer(n.b), sequence_id: sid }, appKlick(sid, n.b, n), m.extra)).then((ok) => {
+        Object.assign({ topic: kanalFuer(n.b), sequence_id: sid }, appKlick(sid, n.b, n), m.extra), prioRoh(n, fa) >= 4).then((ok) => {
         if (ok || versuche > 5) return;
         // kam nicht bei ntfy an (kein Netz, Server weg): nicht als gemeldet zählen, in der nächsten Runde nochmal
         const id = n.o.publicOfferId, e = state.aktiv[id];
@@ -3472,7 +3519,7 @@
     if ((!suche || listeAlt) && !ab) { const anderer = lade('listeT', 0); if (jetzt - anderer < 3 * MIN && anderer > (state.letzteAntwort || 0)) return; }
     const listen = aktiveListen().filter((k) => state.anzahl[k] !== undefined); // gerade erst „Gehirn“ geworden: nur schon gesehene Listen
     const dat = datumFuerApp();
-    const key = [suche, listeAlt, dienst, ab, listen.length, dat ? dat.t : ''].join('|');
+    const key = [suche, listeAlt, dienst, ab, listen.length, dat ? dat.t : '', notbetrieb() ? 'not' : ''].join('|');
     if (key === pcPulsKey && jetzt - pcPulsT < 10 * MIN) return; // rund um die Uhr alle 10 Min.
     pcPulsKey = key; pcPulsT = jetzt;
     // nicht angekommen (z. B. ntfy „zu viele Anfragen“ gerade beim Löschen): in einer Minute nochmal statt erst in 10
@@ -3487,7 +3534,7 @@
       angebote: listen.length ? listen.reduce((n, k) => n + (state.anzahl[k] || 0), 0) : (state.angebote || 0), listen: listen.length,
       voll: listen.some((k) => (state.anzahl[k] || 0) >= 500),
       je: listen.map((k) => { const i = state.listenInfo[k] || {}; return [state.anzahl[k] || 0, i.tag || '', i.sort || '', i.bis === undefined ? null : i.bis, jetzt - (state.echtT[k] || 0) < 3 * MIN ? 0 : 1]; }),
-      dat: dat || undefined,
+      dat: dat || undefined, not: notbetrieb() ? notBis() : undefined,
       std: [geprueft, gemeldet], warte: (state.nachzuegler || []).length,
       pruefung: state.pruefungLaeuft ? Math.round((jetzt - (state.pruefungSeit || jetzt)) / 1000) : 0, haenger: state.haengerT || 0 })
       .then((ok) => { if (!ok && pcPulsT === jetzt) { pcPulsT = 0; pcPulsKey = ''; } });
@@ -3531,7 +3578,7 @@
   let probeT = 0;
   function probeSenden(grund) {
     if (!origFetch || CONFIG.TESTMODUS || !binLeiter || !probeListen.size) return Promise.resolve(false);
-    if (grund !== 'knopf' && (lade('probeV', '') === WAECHTER_VERSION || Date.now() - probeT < 30 * MIN)) return Promise.resolve(false);
+    if (grund !== 'knopf' && (notbetrieb() || lade('probeV', '') === WAECHTER_VERSION || Date.now() - probeT < 30 * MIN)) return Promise.resolve(false);
     probeT = Date.now();
     const einstOffen = Object.assign({}, einst); ['ntfyToken', 'ntfyKanal', 'mailTelefon', 'mailSignatur'].forEach((k) => delete einstOffen[k]);
     const ids = new Set();
@@ -3553,9 +3600,9 @@
   // Geht an den Kanal …-warum (höchstens alle 3 Min., nur bei Änderung), damit man es auch ohne Blick auf den PC sieht.
   let warumT = 0, warumHash = '';
   function warumSenden() {
-    if (!binLeiter || !origFetch || CONFIG.TESTMODUS || !imDienst()) return;
+    if (!binLeiter || !origFetch || CONFIG.TESTMODUS || !imDienst() || notbetrieb()) return;
     const jetzt = Date.now();
-    if (jetzt - warumT < 3 * MIN) return;
+    if (jetzt - warumT < 10 * MIN) return; // 13.1: höchstens alle 10 Min. (vorher 3) – spart rund 60 Mitteilungen am Tag
     const rang = { gold: 0, gruen: 1, gelb: 2 };
     const liste = [];
     for (const [id, e] of state.tabelle) {
@@ -3567,7 +3614,7 @@
     liste.sort((a, b) => (rang[a.f] - rang[b.f]) || ((b.d || 0) - (a.d || 0)));
     while (liste.length && JSON.stringify(liste).length > 3500) liste.pop();
     const h = hash(JSON.stringify(liste.map((x) => [x.id, x.g])));
-    if (h === warumHash && jetzt - warumT < 15 * MIN) return;
+    if (h === warumHash && jetzt - warumT < 30 * MIN) return;
     warumHash = h; warumT = jetzt;
     try { zaehleNtfy(); } catch (e) { /* egal */ }
     meinFetch(CONFIG.NTFY_SERVER + '/' + encodeURIComponent(CONFIG.NTFY_KANAL + '-warum'), { method: 'POST', headers: ntfyHeaders(),
@@ -3776,6 +3823,8 @@
       box.appendChild(el('div', 'color:#666', '🔵 Preis abklären: ' + ps.length + ' gesammelt · nächste Sammelmeldung ' +
         (ps.length ? 'ca. ' + new Date(Math.max(Date.now(), pz + Number(einst.preisSammelMin) * MIN)).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '– (nichts gesammelt)')));
     }
+    if (notbetrieb()) box.appendChild(el('div', 'color:#c8102e;font-weight:bold', '🆘 Notbetrieb bis ' + new Date(notBis()).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) +
+      ' Uhr: Das Tageskontingent bei ntfy ist aufgebraucht – es gehen nur noch 🥇/🟢/☀️-Touren und Warnungen raus'));
     if (appIstOffen()) box.appendChild(el('div', 'color:#2e7d32', '📱 Fracht-App ist auf dem Handy offen – ntfy-Meldungen kommen ohne Ton'));
     try {
       const ds = datumW && datumW.stand;
@@ -3908,6 +3957,9 @@
   // Stand bei ntfy alle 10 Minuten abfragen
   setTimeout(() => { ntfyStandHolen(); }, 5000);
   setInterval(() => { ntfyStandHolen(); }, 10 * MIN);
+  // 🆘 Kontingent des Kontos aufgebraucht? Gleich beim Start und alle 5 Min. nachsehen (nur der prüfende Tab)
+  setTimeout(() => { if (binLeiter) kontingentPruefen(); }, 6000);
+  setInterval(() => { if (binLeiter) kontingentPruefen(); }, 5 * MIN);
   // Sammelmeldung „🔵 Preis abklären“ regelmäßig verschicken
   setInterval(() => { try { sammelSenden(false); } catch (e) { /* egal */ } }, MIN);
   // Kasten sicher anzeigen, auch wenn Timocom ihn beim Seitenaufbau entfernt

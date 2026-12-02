@@ -754,7 +754,7 @@ function angeboteAus(ereignisse) {
 
 <script>
 (function () {
-  const APP_VERSION = '7.5 (2.12.)';
+  const APP_VERSION = '7.6 (2.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -939,9 +939,23 @@ function angeboteAus(ereignisse) {
     const fest = lies('stimme', '');
     const gewaehlt = fest && alle.find((v) => v.name === fest);
     if (gewaehlt) return gewaehlt;
+    // 7.6: die natürlichste Stimme zuerst – Online-/„Natural“-Stimmen und „Google Deutsch“ klingen deutlich weniger nach Roboter
+    // als die eingebauten Windows-Stimmen (Microsoft Hedda/Katja/Stefan). Bei gleicher Güte: Frauenstimme.
     const frau = /female|weiblich|frau|anna|katja|vicki|marlene|petra|helena|hedda|seraphina|amala|elke|gisela|klara|lena|louisa|maja|tanja|google deutsch|-nfh|-dea\b/i;
-    const mann = /(^|[^e])male|männlich|mann\b|conrad|stefan|killian|klaus|ralf|bernd|christoph|kasper|markus|yannick|hans|-deb\b|-deg\b/i;
-    return alle.find((v) => frau.test(v.name) && !mann.test(v.name)) || alle.find((v) => !mann.test(v.name)) || alle[0];
+    const mann = /(^|[^e])male|männlich|mann\b|conrad|stefan|killian|klaus|ralf|bernd|christoph|kasper|markus|yannick|hans|florian|-deb\b|-deg\b/i;
+    const punkte = (v) => {
+      const n = String(v.name || '');
+      let p = 0;
+      if (/natural|neural|wavenet|premium|enhanced|erweitert/i.test(n)) p += 100;
+      else if (/online|network/i.test(n) || v.localService === false) p += 50;
+      if (/google/i.test(n)) p += 40;
+      if (/^microsoft/i.test(n) && !/natural|online/i.test(n)) p -= 40; // eingebaute Windows-Stimmen: blechern
+      if (/espeak|pico|compact|kompakt/i.test(n)) p -= 60;
+      if (mann.test(n)) p -= 30; else if (frau.test(n)) p += 20;
+      if (/^de[-_]DE$/i.test(v.lang || '')) p += 5;
+      return p;
+    };
+    return alle.map((v, i) => ({ v: v, p: punkte(v), i: i })).sort((x, y) => y.p - x.p || x.i - y.i)[0].v;
   }
   if (kannSprechen()) { try { speechSynthesis.getVoices(); speechSynthesis.addEventListener('voiceschanged', () => { /* Stimmen sind jetzt geladen */ }); } catch (e) { /* egal */ } }
   let sprechT = null;
@@ -954,7 +968,7 @@ function angeboteAus(ereignisse) {
         const u = new SpeechSynthesisUtterance(text);
         const v = stimmeWaehlen();
         if (v) u.voice = v;
-        u.lang = v && v.lang ? String(v.lang).replace('_', '-') : 'de-DE'; u.rate = 0.92; u.pitch = 1.05; u.volume = 1;
+        u.lang = v && v.lang ? String(v.lang).replace('_', '-') : 'de-DE'; u.rate = 1; u.pitch = 1; u.volume = 1; // unverändert lassen: verstellte Tonhöhe/Tempo klingt künstlicher
         speechSynthesis.speak(u);
       } catch (e) { /* dann eben ohne Ansage */ }
     }, Math.max(0, nachMs || 0));
@@ -1374,6 +1388,8 @@ function angeboteAus(ereignisse) {
     const datWarnung = pcStand.dat && pcStand.dat.t ? z('warn', 'Tab-Datum am PC prüfen', 'Am PC: ' + pcStand.dat.t + ' Bitte dort prüfen: Stimmt das Datum im Tab, ist der Tab noch offen?') : null;
     if (!pcStand.liste || pcStand.t - pcStand.liste > 5 * 60000) return z('warn', 'Timocom-Liste steht' + (pcStand.liste ? ' seit ' + uhrHM(pcStand.liste) : ''), 'Die Suchliste in Timocom aktualisiert sich am PC nicht mehr' + (pcStand.liste ? ' (zuletzt ' + uhrHM(pcStand.liste) + ' Uhr)' : '') + '. Bitte nachsehen: noch angemeldet? „Automatisch aktualisieren“ an? Tab noch offen?');
     // ab Wächter 11.3: was in der letzten Stunde geprüft und gemeldet wurde – „läuft, aber nichts Passendes dabei“
+    // ab Wächter 13.1: Tageskontingent der Mitteilungen aufgebraucht – bis zum Zurücksetzen kommen nur die wichtigen Touren
+    if (pcStand.not && Number(pcStand.not) > jetzt) return z('warn', 'Notbetrieb: nur wichtige Touren', 'Das Tageskontingent der Mitteilungen ist aufgebraucht. Bis ' + uhrHM(Number(pcStand.not)) + ' Uhr kommen nur noch 🥇 Gold, 🟢 Grün und ☀️ heute Laden und Liefern mit Preis – alles andere pausiert so lange.');
     if (datWarnung) return datWarnung;
     const st = Array.isArray(pcStand.std) ? pcStand.std : null;
     const stunde = !st ? '' : st[0] ? ' In der letzten Stunde hat er ' + st[0] + ' neue ' + (st[0] === 1 ? 'Angebot' : 'Angebote') + ' geprüft, ' +
@@ -1875,7 +1891,7 @@ function angeboteAus(ereignisse) {
         h('label', { for: 'f-vorlesen', style: 'flex-direction:row;align-items:center;gap:10px;flex:1;color:var(--fg);font-size:14px' }, vorlesen, '🗣 Gute Touren vorlesen (🥇, 🟢, ☀️ mit Preis)'),
         h('button', { type: 'button', class: 'probe', disabled: kannSprechen() ? null : 'disabled', onclick: () => sprich(probeText, 50), text: '▶ Probe' })),
       stimmWahl ? h('label', { for: 'f-stimme' }, 'Stimme', h('div', { style: 'display:flex;gap:8px' }, stimmWahl)) : null,
-      h('p', { text: kannSprechen() ? 'Vorgelesen wird nach dem Ton, solange die App offen ist – mit der Vorlese-Stimme deines Handys. Eine andere Stimme stellst du am Handy ein: Einstellungen → „Text-in-Sprache“ → Google-Sprachausgabe → Stimme.' : 'Vorlesen geht in diesem Browser leider nicht.' }),
+      h('p', { text: kannSprechen() ? 'Vorgelesen wird nach dem Ton, solange die App offen ist. Die Stimme kommt von deinem Gerät. Klingt sie blechern: in den Handy-Einstellungen nach „Text-in-Sprache“ suchen, als Modul die Sprachdienste von Google wählen und dort eine andere deutsche Stimme aussuchen.' : 'Vorlesen geht in diesem Browser leider nicht.' }),
       h('div', { style: 'display:flex;align-items:center;gap:8px' },
         h('label', { for: 'f-startton', style: 'flex-direction:row;align-items:center;gap:10px;flex:1;color:var(--fg);font-size:14px' }, startTon, '📡 Radar-Geräusch beim Öffnen'),
         h('button', { type: 'button', class: 'probe', onclick: () => { audioFreischalten(); setTimeout(() => { try { if (audio && window.startTonPuffer) window.startTonPuffer(audio).then((p) => window.startTonSpielen(audio, p, audio.currentTime + 0.05)); } catch (e) { /* egal */ } }, 80); }, text: '▶ Anhören' })),
