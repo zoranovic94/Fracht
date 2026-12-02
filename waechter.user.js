@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      12.8
+// @version      12.9
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -194,7 +194,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '12.8';
+  const WAECHTER_VERSION = '12.9';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -2384,7 +2384,7 @@
   let auftragGelesen = lade('auftragGelesen', []);
   let auftragHolenT = 0, rueckwegLaeuft = false;
   const aktivAuftrag = (a) => !!a && !a.aus && Date.now() < (a.ende || 0) + 36 * STD;
-  function rueckSchluesselAktiv(k) { return /^rueck:/.test(String(k || '')) && aktivAuftrag(state.auftraege[String(k).slice(6)]); }
+  function rueckSchluesselAktiv(k) { return /^rueck:/.test(String(k || '')) && aktivAuftrag(state.auftraege[String(k).slice(6).split(':')[0]]); }
   function speichereAuftraege() {
     const jetzt = Date.now();
     for (const id of Object.keys(state.auftraege)) {
@@ -2450,7 +2450,16 @@
     if (!imDienst() || !authToken || !state.letzteAnfrage) return;
     if (abfragenLetzteStunde() >= maxAbfragen() - 15) return; // Reserve für die normale Suche lassen
     const a = offen.filter((x) => Date.now() - (x.letzte || 0) >= 4 * MIN).sort((x, y) => (x.letzte || 0) - (y.letzte || 0))[0];
-    if (!a) return;
+    if (!a) {
+      // 12.9: 🛣️ auf dem Weg – nur wenn gerade nichts anderes dran ist und genug Abfragen frei sind
+      if (nurKontakteFrei()) return;
+      const w = offen.filter((x) => wegPunkte(x).length && Date.now() - (x.wegLetzte || 0) >= WEG_RUNDE_MIN * MIN).sort((x, y) => (x.wegLetzte || 0) - (y.wegLetzte || 0))[0];
+      if (!w) return;
+      rueckwegLaeuft = true; w.wegLetzte = Date.now();
+      try { await rueckwegWegSuche(w); w.wegFehler = ''; } catch (e) { w.wegFehler = String(e.message || e); }
+      finally { rueckwegLaeuft = false; speichereAuftraege(); zeichne(); }
+      return;
+    }
     rueckwegLaeuft = true; a.letzte = Date.now();
     try { await rueckwegSuche(a); a.fehler = ''; } catch (e) { a.fehler = String(e.message || e); }
     finally { rueckwegLaeuft = false; speichereAuftraege(); zeichne(); }
@@ -2514,6 +2523,84 @@
       if (neue.length >= 12) break;
     }
     a.richtung = nah ? zeilen.filter((o) => o && !o.deleted).length : zeilen.filter((o) => o && !o.deleted && richtungHeim(o, abKm, zielP)).length;
+    speichere('gesehen', state.gesehen); speichere('suchen', state.suchen);
+    if (!neue.length) return;
+    await pruefeUndMelde(neue, anfrage, pos, { start: a.ende, such: suchKey });
+    for (const n of neue) {
+      const id = n.o.publicOfferId, g = state.gruende[id];
+      const fertig = !!g && !/^– wartet/.test(g.x);
+      a.gesehen[id] = { p: n.o.price ? n.o.price.amount : null, f: fertig ? 1 : 0 };
+      if (g && /^✓/.test(g.x)) a.gefunden = (a.gefunden || 0) + 1;
+    }
+  }
+
+  // ------------------- 🛣️ 12.9: Rückladungen auf dem Weg -------------------
+  // Liegt der Abladeort weit weg (ab 150 km vom Ziel), sucht der Wächter zusätzlich an Punkten auf der Strecke zwischen
+  // Abladeort und Ziel (alle 90 km, je 50 km Umkreis) nach Ladungen, die Richtung Ziel gehen. Gerechnet wird ab dem Abladeort –
+  // die Leerfahrt bis zur Ladestelle ist also mit drin. Ohne Preis wird hier nichts gemeldet (Umweg lässt sich sonst nicht bewerten).
+  var WEG_AB_KM = 150, WEG_ABSTAND_KM = 90, WEG_RADIUS_KM = 50, WEG_RUNDE_MIN = 6; // var: auch vor dieser Zeile gefahrlos lesbar (Box)
+  function wegPunkte(a) {
+    if (!a || !isFinite(a.lat) || !isFinite(a.lon)) return [];
+    const U = { lat: Number(a.lat), lon: Number(a.lon) }, Z = zielPunkt(a), d = kmLuft(U, Z);
+    if (!(d >= WEG_AB_KM)) return [];
+    const pkt = [];
+    for (let km = WEG_ABSTAND_KM; km <= d - 60 && pkt.length < 5; km += WEG_ABSTAND_KM) {
+      const f = km / d; pkt.push({ lat: U.lat + (Z.lat - U.lat) * f, lon: U.lon + (Z.lon - U.lon) * f, km: Math.round(km) });
+    }
+    return pkt;
+  }
+  // liegt L auf der Strecke U → Z (zwischen beiden, höchstens WEG_RADIUS_KM daneben)?
+  function aufDerStrecke(L, U, Z) {
+    const kx = 111.32 * Math.cos((U.lat + Z.lat) / 2 * Math.PI / 180), ky = 110.57;
+    const zx = (Z.lon - U.lon) * kx, zy = (Z.lat - U.lat) * ky, lx = (L.lon - U.lon) * kx, ly = (L.lat - U.lat) * ky;
+    const n = zx * zx + zy * zy; if (!n) return false;
+    const t = (lx * zx + ly * zy) / n; if (t < 0 || t > 1) return false;
+    return Math.hypot(lx - t * zx, ly - t * zy) <= WEG_RADIUS_KM;
+  }
+  // Ort für den Suchpunkt (wie Timocom ihn mitschickt: Stadt + PLZ) – einmal nachschlagen, sonst nur Koordinaten
+  async function wegOrt(a, i, p) {
+    a.wegOrte = a.wegOrte || {};
+    if (a.wegOrte[i]) return a.wegOrte[i];
+    let ort = { city: '', zip: '' };
+    try {
+      const r = await origFetch('https://photon.komoot.io/reverse?lon=' + p.lon.toFixed(5) + '&lat=' + p.lat.toFixed(5) + '&lang=de', AbortSignal.timeout ? { signal: AbortSignal.timeout(10000) } : {});
+      if (r.ok) { const j = await r.json(); const pr = (((j.features || [])[0]) || {}).properties || {}; if (pr.countrycode === 'DE') ort = { city: String(pr.city || pr.name || '').slice(0, 60), zip: String(pr.postcode || '').slice(0, 5) }; }
+    } catch (e) { /* dann ohne Ortsnamen */ }
+    a.wegOrte[i] = ort;
+    return ort;
+  }
+  async function rueckwegWegSuche(a) {
+    const pkt = wegPunkte(a);
+    if (!pkt.length) return;
+    const i = (a.wegIdx || 0) % pkt.length; a.wegIdx = i + 1;
+    const p = pkt[i], suchKey = 'rueck:' + a.id + ':w' + i;
+    const ort = await wegOrt(a, i, p);
+    const anfrage = rueckwegAnfrage(a);
+    anfrage.searchFilter.fromGeoFilter = { radius: WEG_RADIUS_KM, city: ort.city, zipCode: ort.zip, coordinate: { latitude: Number(p.lat.toFixed(5)), longitude: Number(p.lon.toFixed(5)) }, countryId: DE_ID };
+    const j = await api('POST', API_SUCHE, anfrage);
+    const zeilen = (j && j.invocationResult && j.invocationResult.filteredOfferRows) || [];
+    const jetzt = Date.now();
+    state.suchen[suchKey] = jetzt;
+    zeilen.forEach((o) => { if (o && o.publicOfferId && !o.deleted) state.gesehen[o.publicOfferId] = jetzt; });
+    try { pruefeVeraltet(suchKey, zeilen, anfrage.searchFilter); } catch (e) { console.warn('[Fracht-Wächter]', e); }
+    const U = { lat: Number(a.lat), lon: Number(a.lon) }, Z = zielPunkt(a);
+    const pos = { lat: a.lat, lon: a.lon, name: a.ort || 'Entladeort' };
+    const kreis = Number(einst.rueckRadius) || 75;
+    a.gesehen = a.gesehen || {};
+    a.wegOrte[i].anzahl = 0;
+    const neue = [];
+    for (const o of zeilen) {
+      if (!o || !o.publicOfferId || o.deleted) continue;
+      const id = o.publicOfferId, preis = o.price ? o.price.amount : null, g = a.gesehen[id];
+      if (g && g.f && g.p === preis) continue;
+      const L = koord((o.loadingplaces || [])[0]);
+      const passt = preis && L && aufDerStrecke(L, U, Z) && kmLuft(L, U) > kreis && richtungHeim(o, kmLuft(L, Z), Z);
+      if (!passt) { a.gesehen[id] = { p: preis, f: 1 }; continue; }
+      a.wegOrte[i].anzahl++;
+      if (state.aktiv[id]) { a.gesehen[id] = { p: preis, f: 1 }; continue; }
+      neue.push({ o: o, preisGeaendert: !!g && g.p !== preis, alterPreis: g ? g.p : null, rueckZu: a, aufDemWeg: true });
+      if (neue.length >= 8) break;
+    }
     speichere('gesehen', state.gesehen); speichere('suchen', state.suchen);
     if (!neue.length) return;
     await pruefeUndMelde(neue, anfrage, pos, { start: a.ende, such: suchKey });
@@ -3072,7 +3159,9 @@
 
     if (n.neuEingestellt) zeilen.push('♻️ Neu eingestellt – war schon gemeldet');
     if (n.knapp && b.preis) zeilen.unshift('🤏 Knapp: ' + Math.round(b.deckung) + ' % – Preisvorschlag ' + euro(knappVorschlag(b)) + ' (100 % = ' + euro(Math.ceil(preis100(b) / 10) * 10) + ')');
-    if (n.rueckZu && n.rueckZu.manuell) zeilen.unshift('🔙 Rücktour ab ' + (n.rueckZu.ort || 'Abladeort') + (n.nurGut ? ' (andere Richtung als ' + zielNameVon(n.rueckZu) + ', nur 🟢/🥇)' : istNah(n.rueckZu) ? '' : ' Richtung ' + zielNameVon(n.rueckZu)) + ' · frei ab ' + wann(n.rueckZu.ende));
+    if (n.rueckZu && n.aufDemWeg) zeilen.unshift('🔙 🛣️ Auf dem Weg Richtung ' + zielNameVon(n.rueckZu) + ' – Ladestelle ca. ' + Math.round(kmLuft(koord((n.o.loadingplaces || [])[0]) || { lat: n.rueckZu.lat, lon: n.rueckZu.lon }, { lat: n.rueckZu.lat, lon: n.rueckZu.lon })) + ' km hinter ' + (n.rueckZu.ort || 'dem Abladeort') +
+      (n.rueckZu.manuell ? '' : ' · nach deiner Tour ' + (n.rueckZu.tour || ('nach ' + n.rueckZu.ort))) + ' · frei ab ' + wann(n.rueckZu.ende));
+    else if (n.rueckZu && n.rueckZu.manuell) zeilen.unshift('🔙 Rücktour ab ' + (n.rueckZu.ort || 'Abladeort') + (n.nurGut ? ' (andere Richtung als ' + zielNameVon(n.rueckZu) + ', nur 🟢/🥇)' : istNah(n.rueckZu) ? '' : ' Richtung ' + zielNameVon(n.rueckZu)) + ' · frei ab ' + wann(n.rueckZu.ende));
     else if (n.rueckZu) zeilen.unshift((n.nurGut ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') + ' (andere Richtung, nur 🟢/🥇)' : istNah(n.rueckZu) ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') : '🔙 Rückweg') +
       ' nach deiner Tour ' + (n.rueckZu.tour || ('nach ' + n.rueckZu.ort)) + ' · frei ab ' + wann(n.rueckZu.ende));
     const titel = (n.rueckZu ? '🔙 ' : '') + (n.knapp ? '🤏 ' : '') + (n.stamm ? '🤝 ' : '') + (mk.length ? '✅ ' : '') + (n.preisGeaendert ? '🔄 ' : '') +
@@ -3554,6 +3643,7 @@
     Object.keys(state.auftraege || {}).map((k) => state.auftraege[k]).filter(aktivAuftrag).forEach((a) => {
       box.appendChild(el('div', 'color:#1f5fa8;font-weight:bold', '🔙 Anschluss-Suche ab ' + (a.ort || 'Entladeort') + (a.tour ? ' (' + a.tour + ')' : '') +
         (istNah(a) ? ' · jede Richtung' : ' · Richtung ' + zielNameVon(a) + ' + 🟢/🥇 woandershin') + (a.manuell ? ' · selbst eingegeben' : '') +
+        (wegPunkte(a).length ? ' · 🛣️ auch auf dem Weg (' + wegPunkte(a).length + (wegPunkte(a).length === 1 ? ' Stelle' : ' Stellen') + ')' + (a.wegFehler ? ' ⚠️ ' + a.wegFehler : '') : '') +
         ' · frei ab ' + wann(a.ende) + ' · ' + (a.letzte ? (istNah(a) ? (a.richtung || 0) + ' Angebote ab dort, ' : (a.richtung || 0) + ' Richtung ' + zielNameVon(a) + ', ') + (a.gefunden || 0) + ' gemeldet · zuletzt ' + uhrzeit(a.letzte) : 'startet gleich') +
         (a.fehler ? ' · ⚠️ ' + a.fehler : '') + (imDienst() ? '' : ' · ruht außerhalb der Arbeitszeit')));
     });

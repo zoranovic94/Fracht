@@ -751,7 +751,7 @@ function angeboteAus(ereignisse) {
 
 <script>
 (function () {
-  const APP_VERSION = '7.1 (2.12.)';
+  const APP_VERSION = '7.2 (2.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -1344,7 +1344,8 @@ function angeboteAus(ereignisse) {
   // Bis 100 km: Anschlusstouren in jede Richtung · weiter weg: Richtung Heimat + 🟢/🥇 in andere Richtungen (rechnet der Wächter ab 12.7)
   const OHNE_SUCHE_KM = 30;
   const heimKmVon = (x) => (x && x.heimKm != null ? x.heimKm : (x && isFinite(x.lat) ? kmLuft(x, HEIM) : 999));
-  const sucheArt = (x) => (heimKmVon(x) <= HEIM_KM ? 'in jede Richtung' : 'Richtung ' + ((x && x.zielName) || HEIM_NAME) + ' + 🟢/🥇 woandershin');
+  // ab Wächter 12.9: ab 150 km Entfernung zum Ziel sucht er zusätzlich Ladungen auf dem Weg dorthin
+  const sucheArt = (x) => (heimKmVon(x) <= HEIM_KM ? 'in jede Richtung' : 'Richtung ' + ((x && x.zielName) || HEIM_NAME) + (heimKmVon(x) >= 150 ? ' (auch auf dem Weg)' : '') + ' + 🟢/🥇 woandershin');
   function kmLuft(p, q) {
     const r = Math.PI / 180, dLat = (q.lat - p.lat) * r, dLon = (q.lon - p.lon) * r;
     const x = Math.sin(dLat / 2) ** 2 + Math.cos(p.lat * r) * Math.cos(q.lat * r) * Math.sin(dLon / 2) ** 2;
@@ -1409,7 +1410,7 @@ function angeboteAus(ereignisse) {
       } else {
         await auftragSenden({ typ: 'an', id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, plz: ziel.plz, lat: Number(ziel.lat.toFixed(4)), lon: Number(ziel.lon.toFixed(4)), ende: ende });
         auftraege[a.id] = { id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, lat: ziel.lat, lon: ziel.lon, ende: ende, seit: Date.now(), ok: 0, aus: 0, grundAus: '', heimKm: heimKm };
-        hinweis('Der Fracht-Wächter am PC sucht jetzt Anschlusstouren ab ' + a.ziel + ' ' + (heimKm <= HEIM_KM ? 'in jede Richtung' : 'Richtung ' + HEIM_NAME + ' – und gute (🟢/🥇) auch in andere Richtungen') + ' (frei ab ' + wannKurz(ende) + '). Treffer kommen mit 🔙.');
+        hinweis('Der Fracht-Wächter am PC sucht jetzt Anschlusstouren ab ' + a.ziel + ' ' + (heimKm <= HEIM_KM ? 'in jede Richtung' : 'Richtung ' + HEIM_NAME + (heimKm >= 150 ? ' (auch auf dem Weg)' : '') + ' – und gute (🟢/🥇) auch in andere Richtungen') + ' (frei ab ' + wannKurz(ende) + '). Treffer kommen mit 🔙.');
       }
       auftraegeMerken();
       zeigeListe(); if (offen && offen.id === a.id) oeffne(a);
