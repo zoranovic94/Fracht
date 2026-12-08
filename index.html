@@ -640,6 +640,8 @@ function fensterAus(text, basis) {
 const MAX_STELLEN = 2;
 function parseMeldung(msg) {
   if (!msg || msg.event !== 'message') return null;
+  // 7.9: Sammel-Mitteilungen für den leisen Ton (Wächter 13.4, Nummer „L-…“) sind nie eine Tour – die Touren selbst kommen über die Sammelliste
+  if (/^L-/.test(String(msg.sequence_id || ''))) return null;
   const titel = String(msg.title || '');
   const route = /·\s*([^·]+?)\s+→\s+([^·]+?)(?:\s+⚠️)?\s*$/.exec(titel);
   if (!route || /^MUSTER/.test(titel)) return null;
@@ -787,7 +789,7 @@ function listeAus(liste, kanal) {
 
 <script>
 (function () {
-  const APP_VERSION = '7.8 (8.12.)';
+  const APP_VERSION = '7.9 (8.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      13.3
+// @version      13.4
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -112,6 +112,8 @@
     kompakt: true,           // kurze Meldungen (wenige Zeilen) statt ausführlich
     appLink: 'https://zoranovic94.github.io/Fracht/',
     stillBuendeln: true,     // 13.2: Touren ohne Ton gehen gebündelt an die Fracht-App statt einzeln über ntfy – spart Mitteilungen
+    leiseBuendeln: true,     // 13.4: leiser Ton gesammelt – die Tour geht an die Fracht-App, auf dem Handy EINE Mitteilung für mehrere Touren
+    leisePauseMin: 1,        // 13.4: frühestens alle … Minuten ein leiser Ton (0 = bei jeder Sammelliste mit so einer Tour)
     stummWennAppOffen: true, // Ist die Fracht-App auf dem Handy offen (Glocke an), kommen ntfy-Meldungen ohne Ton – die App piept selbst // Antippen einer Meldung öffnet diese Tour in der Fracht-App (leer = ntfy-App)
     timocomAufbau: false,    // Meldungen aufgebaut wie ein Timocom-Angebot (aus: kurze Meldungen mit Symbolen wie gewohnt) (Laden, Entladen, Fracht, Preis, Firma, Kontakt)
     kuerzenFuerGoogle: true, // Meldungen unter 4 KB halten (Google/Firebase schneidet sonst ab) – aus, wenn in ntfy „Sofortige Zustellung“ an ist
@@ -231,7 +233,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '13.3';
+  const WAECHTER_VERSION = '13.4';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -274,11 +276,12 @@
   function listeAn() { try { return einst.stillBuendeln !== false && !!ntfyToken(); } catch (e) { return false; } }
   function listeLesen() { const q = lade('liste', null); return q && Array.isArray(q.neu) && Array.isArray(q.weg) ? q : { neu: [], weg: [] }; }
   // Stille Tour einreihen statt einzeln senden. false = passt nicht in eine Liste (dann wie bisher einzeln)
-  function listeNeu(nachricht) {
+  function listeNeu(nachricht, leise) {
     try {
       const kz = nachricht.topic === KANAL_HEUTE ? 'h' : nachricht.topic === KANAL_PREIS ? 'p' : '';
       const a = (nachricht.actions || []).map((x) => String((x && x.url) || '')).filter((u) => u && !/^mailto:/.test(u)); // die E-Mail baut die App selbst
       const x = { s: String(nachricht.sequence_id || ''), k: kz, ti: String(nachricht.title || ''), m: String(nachricht.message || ''), c: String(nachricht.click || ''), a: a, e: Date.now() };
+      if (leise) x.l = 1; // 13.4: für diese Tour gibt es nach dem Versand einen (gesammelten) leisen Ton
       if (!x.s || bytesVon(JSON.stringify(x)) > LISTE_MAX_BYTES - 250) return false;
       const q = listeLesen();
       q.neu = q.neu.filter((y) => !(y.s === x.s && y.k === x.k)); // die neuere Fassung ersetzt eine noch wartende
@@ -286,7 +289,7 @@
       q.neu.push(x);
       if (q.neu.length > 600) q.neu.splice(0, q.neu.length - 600); // ntfy lange nicht erreichbar: Speicher des Browsers schonen (die ältesten zuerst raus)
       speichere('liste', q);
-      if (CONFIG.TESTMODUS) (window.__mzwTestLog = window.__mzwTestLog || []).push({ listeNeu: x.ti, topic: nachricht.topic, sequence_id: x.s });
+      if (CONFIG.TESTMODUS) (window.__mzwTestLog = window.__mzwTestLog || []).push({ listeNeu: x.ti, topic: nachricht.topic, sequence_id: x.s, leise: !!leise });
       return true;
     } catch (e) { return false; }
   }
@@ -298,6 +301,7 @@
     if (!q.weg.some((y) => y.s === sid)) q.weg.push({ s: String(sid), e: Date.now() });
     if (q.weg.length > 3000) q.weg.splice(0, q.weg.length - 3000);
     speichere('liste', q);
+    try { leiseRaus(sid); } catch (e) { /* egal */ }
   }
   // wartende Fassung streichen, ohne etwas als weg zu melden (die Tour geht gerade als ntfy-Mitteilung raus)
   function listeRaus(sid) {
@@ -335,7 +339,8 @@
         q.neu = q.neu.filter((x) => !listeSchon[listeKeyN(x)]); q.weg = q.weg.filter((x) => !listeSchon[listeKeyW(x)]);
         if (!q.neu.length && !q.weg.length) break;
         const jetzt = Date.now();
-        if (!sofort && (jetzt < listeWarteBis || (runde === 0 && jetzt - listeLetzte < LISTE_ABSTAND_S * 1000))) break;
+        // (bei seltenem Takt zählt der Mindestabstand nicht – sonst wartete der Rest eine weitere Minute, gemessen am 8.12.: 76 s)
+        if (!sofort && (jetzt < listeWarteBis || (runde === 0 && !gebremst && jetzt - listeLetzte < LISTE_ABSTAND_S * 1000))) break;
         if (!(sofort && runde === 0) && !listeFaellig(q, jetzt, gebremst)) break;
         const sek = (x) => Math.max(0, Math.round((jetzt - (x.e || jetzt)) / 1000));
         const d = { v: WAECHTER_VERSION, t: jetzt, neu: [], weg: [], z: [] };
@@ -359,6 +364,7 @@
         listeFehl = 0; listeWarteBis = 0; listeLetzte = Date.now(); verschickt++;
         if (listeSchonN > 20000) { listeSchon = {}; listeSchonN = 0; }
         rausNeu.forEach((x) => { listeSchon[listeKeyN(x)] = 1; listeSchonN++; }); rausWeg.forEach((x) => { listeSchon[listeKeyW(x)] = 1; listeSchonN++; });
+        try { rausNeu.filter((x) => x.l).forEach(leiseVormerken); } catch (e) { /* egal */ } // 13.4: die Tour ist jetzt in der App – der leise Ton darf kommen
         // nur das streichen, was wirklich verschickt wurde – was inzwischen dazukam oder neu gefasst wurde, bleibt
         const jetztQ = listeLesen();
         jetztQ.neu = jetztQ.neu.filter((y) => !rausNeu.some((x) => x.s === y.s && x.k === y.k && x.e === y.e));
@@ -371,7 +377,116 @@
     } finally { if (lauf === listeLaufNr) listeLaeuft = false; }
   }
   // Anstoß ohne Uhr: bei jeder Timocom-Liste und nach jedem Melden (das läuft auch im Hintergrund-Tab ungebremst)
-  function listeAnstoss() { try { listeSenden(false, false).catch(() => { /* später nochmal */ }); } catch (e) { /* egal */ } }
+  function listeAnstoss() { try { listeSenden(false, false).then(leiseSenden, leiseSenden).catch(() => { /* später nochmal */ }); } catch (e) { /* egal */ } }
+
+  // ---------- 13.4: leiser Ton gesammelt ----------
+  // Touren mit leisem Ton (☀️ heute La-Lie ohne Preis, 🌅 morgen La-Lie) kamen bisher jede als eigene ntfy-Mitteilung und wurden
+  // einzeln wieder gelöscht (2 Mitteilungen je Tour). Jetzt geht die Tour über die Sammelliste an die Fracht-App, und auf dem
+  // Handy steht EINE Mitteilung mit leisem Ton für alle Touren seit dem letzten Ton. Kommt die nächste, wird die alte gelöscht.
+  // Jede Sammel-Mitteilung bekommt eine eigene Nummer (L-…): die ntfy-App gibt nur bei einer NEUEN Mitteilung Ton – wird eine
+  // noch angezeigte Mitteilung nur ersetzt, bleibt sie stumm (ntfy-Android: setOnlyAlertOnce).
+  // Speicher „leise“: w = Touren, die in der App sind und auf ihren Ton warten · t = letzter Ton · akt = die Mitteilung, die
+  // gerade auf dem Handy steht (mit ihren Touren) · alt = Mitteilungen, die noch vom Handy zu nehmen sind
+  var leiseLaeuft = false, leiseWarteBis = 0, leiseWegDabei = null;
+  function leiseLesen() {
+    const q = lade('leise', null), ok = q && typeof q === 'object';
+    return { w: ok && Array.isArray(q.w) ? q.w : [], t: ok ? Number(q.t) || 0 : 0, akt: ok && q.akt && q.akt.sid && Array.isArray(q.akt.s) ? q.akt : null, alt: ok && Array.isArray(q.alt) ? q.alt : [] };
+  }
+  function leiseVormerken(x) {
+    const L = leiseLesen();
+    L.w = L.w.filter((y) => y.s !== x.s);
+    L.w.push({ s: x.s, k: x.k, ti: x.ti, m: x.m, c: x.c, a: x.a, e: Date.now() });
+    if (L.w.length > 40) L.w.splice(0, L.w.length - 40);
+    speichere('leise', L);
+  }
+  // Tour ist weg (oder steht jetzt als eigene ntfy-Mitteilung auf dem Handy): kein Ton mehr dafür; sind alle Touren der
+  // Mitteilung weg, verschwindet auch sie vom Handy
+  function leiseRaus(sid) {
+    const L = leiseLesen(); let g = false;
+    if (leiseWegDabei) leiseWegDabei[sid] = 1;
+    if (L.w.some((y) => y.s === sid)) { L.w = L.w.filter((y) => y.s !== sid); g = true; }
+    if (L.akt && L.akt.s.indexOf(sid) !== -1) {
+      L.akt.s = L.akt.s.filter((y) => y !== sid); g = true;
+      if (!L.akt.s.length) { L.alt.push({ sid: L.akt.sid, topic: L.akt.topic, n: 0 }); L.akt = null; }
+    }
+    if (g) speichere('leise', L);
+  }
+  // Titel ohne „ · “: die Fracht-App erkennt eine Tour am Titel „… · A → B“ – die Sammel-Mitteilung darf nie als Tour gelten
+  const leiseTitel = (ti) => String(ti || '').replace(/\s*·\s*/g, ' – ');
+  function leiseText(w) {
+    const kanal = (k) => (k === 'h' ? KANAL_HEUTE : k === 'p' ? KANAL_PREIS : CONFIG.NTFY_KANAL);
+    const topic = w.every((x) => x.k === w[0].k) ? kanal(w[0].k) : CONFIG.NTFY_KANAL;
+    if (w.length === 1) {
+      // eine Tour: die Mitteilung sieht aus wie bisher (Text, Antippen öffnet die Tour, Knöpfe Anrufen / In Timocom)
+      const x = w[0], akt = [];
+      (Array.isArray(x.a) ? x.a : []).forEach((u) => {
+        if (/^tel:/.test(u)) akt.push({ action: 'view', label: akt.some((y) => y.label === 'Anrufen') ? 'Mobil' : 'Anrufen', url: u, clear: false });
+        else if (/^https:\/\/my\.timocom\.com\//.test(u)) akt.push({ action: 'view', label: 'In Timocom', url: u, clear: false });
+      });
+      const extra = { actions: akt.slice(0, 3) };
+      if (x.c) extra.click = x.c;
+      return { topic: topic, titel: leiseTitel(x.ti), text: x.m, extra: extra };
+    }
+    const zeilen = w.slice(0, 6).map((x) => { const l = /🕐 Laden: ([^\n]+)/.exec(String(x.m || '')); return leiseTitel(x.ti) + (l ? '\n      Laden ' + l[1].trim() : ''); });
+    if (w.length > 6) zeilen.push('… und ' + (w.length - 6) + ' weitere');
+    const auf = appKlick('');
+    if (auf.click) zeilen.push('Antippen öffnet die Fracht-App.');
+    return { topic: topic, titel: '🔔 ' + w.length + ' neue La-Lie-Touren', text: zeilen.join('\n'), extra: auf };
+  }
+  function leiseLoeschen(a) {
+    const url = CONFIG.NTFY_SERVER + '/' + encodeURIComponent(a.topic) + '/' + encodeURIComponent(a.sid) + '/delete';
+    try { zaehleNtfy(); } catch (e) { /* egal */ }
+    if (CONFIG.TESTMODUS) { (window.__mzwTestLog = window.__mzwTestLog || []).push({ loeschen: url, grund: 'leiser Ton ersetzt' }); return Promise.resolve(!window.__mzwLeiseLoeschFehler); }
+    if (!origFetch) return Promise.resolve(false);
+    return meinFetch(url, { headers: ntfyHeaders() }).then((r) => r.ok || r.status === 404).catch(() => false);
+  }
+  async function leiseSenden() {
+    if (leiseLaeuft || !binLeiter) return false;
+    let L = leiseLesen();
+    if (!L.w.length && !L.alt.length) return false;
+    leiseLaeuft = true;
+    let getan = false;
+    try {
+      const pause = Math.max(0, Number(einst.leisePauseMin) || 0) * MIN;
+      if (L.w.length && Date.now() >= leiseWarteBis && Date.now() - L.t >= pause) {
+        if (appIstOffen() || notbetrieb()) {
+          // Fracht-App ist offen (sie gibt den Ton selbst) bzw. Notbetrieb (leise Töne ruhen wie bisher): kein Ton über ntfy
+          L.w = []; speichere('leise', L);
+        } else {
+          const w = L.w.slice(), t = leiseText(w), sid = 'L-' + Date.now().toString(36);
+          leiseWegDabei = {};
+          const ok = await sende(t.titel, t.text, 3, '', Object.assign({ topic: t.topic, sequence_id: sid }, t.extra), false);
+          const wegDabei = leiseWegDabei; leiseWegDabei = null;
+          L = leiseLesen(); // kann sich während des Sendens geändert haben
+          if (ok) {
+            const raus = {}; w.forEach((x) => { raus[x.s + '|' + x.e] = 1; });
+            L.w = L.w.filter((y) => !raus[y.s + '|' + y.e]);
+            if (L.akt) L.alt.push({ sid: L.akt.sid, topic: L.akt.topic, n: 0 });
+            const nochDa = w.map((x) => x.s).filter((x) => !wegDabei[x]);
+            if (nochDa.length) L.akt = { sid: sid, topic: t.topic, s: nochDa, t: Date.now() };
+            else { L.akt = null; L.alt.push({ sid: sid, topic: t.topic, n: 0 }); } // alle schon wieder weg: gleich vom Handy nehmen
+            L.t = Date.now();
+            speichere('leise', L);
+            state.leiseToene = (state.leiseToene || 0) + 1; state.leiseTouren = (state.leiseTouren || 0) + w.length;
+            getan = true;
+          } else leiseWarteBis = Date.now() + 45000; // kam nicht an: in 45 s nochmal – die Touren bleiben vorgemerkt
+        }
+      }
+      // alte Sammel-Mitteilungen vom Handy nehmen (zählt wie jedes Löschen als Mitteilung – im Notbetrieb und kurz vor dem Limit warten)
+      L = leiseLesen();
+      if (L.alt.length && !notbetrieb() && ntfyHeute() + 1 <= ntfyReserve()) {
+        const a = L.alt[0];
+        const ok = await leiseLoeschen(a);
+        L = leiseLesen();
+        const i = L.alt.findIndex((y) => y.sid === a.sid);
+        if (i !== -1) { if (ok || (L.alt[i].n || 0) >= 8) L.alt.splice(i, 1); else L.alt[i].n = (L.alt[i].n || 0) + 1; }
+        if (L.alt.length > 12) L.alt.splice(0, L.alt.length - 12);
+        speichere('leise', L);
+        getan = getan || ok;
+      }
+      return getan;
+    } catch (e) { leiseWegDabei = null; return false; } finally { leiseLaeuft = false; }
+  }
 
   function sende(titel, text, prio, tag, extra, wichtig) {
     const nachricht = baueNachricht(titel, text, prio, tag, extra);
@@ -3149,8 +3264,17 @@
       (Array.isArray(d.weg) ? d.weg : []).forEach((sid) => { listStand[sid] = null; });
     });
     listeLesen().weg.forEach((x) => { listStand[x.s] = null; }); // steht schon für die nächste Liste an
+    try {
+      const L = leiseLesen(); let g = false;
+      ev.forEach((m) => {
+        if (!m || m.event !== 'message' || !/^L-/.test(String(m.sequence_id || '')) || weg.has(m.topic + '|' + m.sequence_id)) return;
+        if ((L.akt && L.akt.sid === m.sequence_id) || L.alt.some((y) => y.sid === m.sequence_id) || Date.now() / 1000 - (m.time || 0) < 15 * 60) return;
+        L.alt.push({ sid: m.sequence_id, topic: m.topic, n: 0 }); g = true;
+      });
+      if (g) speichere('leise', L);
+    } catch (e) { /* egal */ }
     for (const m of ev) {
-      if (!m || m.event !== 'message' || !m.sequence_id) continue;
+      if (!m || m.event !== 'message' || !m.sequence_id || /^L-/.test(String(m.sequence_id))) continue;
       const key = m.topic + '|' + m.sequence_id;
       if (weg.has(key) || bekannt.has(key)) continue;
       const url = (m.actions || []).map((a) => String(a.url || '')).find((u) => /\/freights\/search\/view\//.test(u));
@@ -3376,10 +3500,14 @@
       // stünde auf dem Handy die alte Fassung. Auch kurz nach dem Löschen einer Mitteilung bleibt es bei ntfy (klare Reihenfolge).
       const eVorher = state.aktiv[n.o.publicOfferId];
       const alsMitteilung = !!(eVorher && (eVorher.k || []).some((x) => !x.liste)) || Date.now() - (echtWegT[sid] || 0) < 30000;
-      // Nur Touren, die auch als ganz neue Meldung ohne Ton kämen. Eine 🟢/🥇/La-Lie-Tour, die nur neu eingestellt oder neu bewertet
-      // wurde (deshalb still), bleibt eine ntfy-Mitteilung – sonst verschwände sie beim Neu-Einstellen aus der Mitteilungsliste.
+      // Eine 🟢/🥇/Hupe-Tour, die nur neu eingestellt oder neu bewertet wurde (deshalb still), bleibt eine ntfy-Mitteilung –
+      // sonst verschwände sie beim Neu-Einstellen aus der Mitteilungsliste.
       const rohNeu = (n.neuEingestellt || n.still) ? prioRoh({ b: n.b, knapp: n.knapp }, fa) : roh;
-      n.viaListe = roh <= 2 && rohNeu <= 2 && !alsMitteilung && listeAn() && listeNeu(baueNachricht(mTitel, m.text, 2, mTag, mExtra));
+      // 13.4: (a) ♻️ nur neu eingestellt / neu bewertet: bis zum leisen Ton (🔵 La-Lie ohne Preis, 🟡 morgen La-Lie) nur noch in der
+      //           Fracht-App – 🟢/🥇/Hupe-Touren bleiben dabei ntfy-Mitteilungen.
+      //       (b) leiser Ton (Stufe 3): die Tour geht über die Sammelliste an die App, der Ton kommt gesammelt (leiseSenden).
+      const leise = roh === 3 && einst.leiseBuendeln !== false;
+      n.viaListe = ((roh <= 2 && rohNeu <= 3) || leise) && !alsMitteilung && listeAn() && listeNeu(baueNachricht(mTitel, m.text, 2, mTag, mExtra), leise);
       // Geht die Tour jetzt als ntfy-Mitteilung raus (z. B. Preis erhöht → jetzt mit Ton), fällt ihre Fassung aus der Liste weg
       if (!n.viaListe && eVorher && (eVorher.k || []).some((x) => x.liste)) { listeWeg(sid); eVorher.k = eVorher.k.filter((x) => !x.liste); }
       else if (!n.viaListe) listeRaus(sid);
@@ -3881,6 +4009,8 @@
     ['appLink', '📱 Antippen öffnet die Fracht-App (Adresse, leer = ntfy-App)', 'text'],
     ['stummWennAppOffen', '📱 ntfy still, solange die Fracht-App offen ist', 'checkbox'],
     ['stillBuendeln', '📦 Touren ohne Ton gebündelt nur an die Fracht-App (spart Mitteilungen)', 'checkbox'],
+    ['leiseBuendeln', '🔔 Leiser Ton gesammelt: ein Ton für mehrere Touren (spart Mitteilungen)', 'checkbox'],
+    ['leisePauseMin', '🔔 … frühestens alle so viele Minuten ein leiser Ton', 'number', '1'],
     ['rueckCheck', 'Rückladung prüfen', 'checkbox'],
     ['rueckRadius', 'Rückladung Umkreis (km)', 'number', '5'],
     ['rueckPflichtAbKm', 'Rückweg immer prüfen, wenn das Ziel so weit weg ist (km)', 'number', '10'],
@@ -4011,6 +4141,12 @@
         box.appendChild(el('div', 'color:#666', '📦 Touren ohne Ton gehen gebündelt an die Fracht-App' +
           (state.listenGesendet ? ' · bisher ' + (state.listenTouren || 0) + ' Touren und ' + (state.listenWeg || 0) + ' Weggefallene in ' + state.listenGesendet + ' Mitteilungen' : '') +
           (lq.neu.length || lq.weg.length ? ' · wartet: ' + lq.neu.length + ' neu, ' + lq.weg.length + ' weg' : '')));
+        if (einst.leiseBuendeln !== false) {
+          const lz = leiseLesen();
+          box.appendChild(el('div', 'color:#666', '🔔 Leiser Ton gesammelt (frühestens alle ' + (Number(einst.leisePauseMin) || 0) + ' Min.)' +
+            (state.leiseToene ? ' · bisher ' + state.leiseToene + (state.leiseToene === 1 ? ' Ton' : ' Töne') + ' für ' + (state.leiseTouren || 0) + ' Touren' : '') +
+            (lz.w.length ? ' · wartet auf den nächsten Ton: ' + lz.w.length : '')));
+        }
       }
     } catch (e) { /* egal */ }
     try {
@@ -4149,7 +4285,7 @@
   setInterval(() => { if (binLeiter) kontingentPruefen(); }, 5 * MIN);
   // 13.2: Sammellisten für die Fracht-App (stille Touren + Weggefallene) verschicken
   setInterval(() => {
-    try { const jetzt = Date.now(), takt = jetzt - listeTaktT; listeTaktT = jetzt; listeSenden(false, takt > 20000).catch(() => { /* später nochmal */ }); } catch (e) { /* egal */ }
+    try { const jetzt = Date.now(), takt = jetzt - listeTaktT; listeTaktT = jetzt; listeSenden(false, takt > 20000).then(leiseSenden, leiseSenden).catch(() => { /* später nochmal */ }); } catch (e) { /* egal */ }
   }, 5000);
   // Sammelmeldung „🔵 Preis abklären“ regelmäßig verschicken
   setInterval(() => { try { sammelSenden(false); } catch (e) { /* egal */ } }, MIN);
