@@ -754,7 +754,7 @@ function angeboteAus(ereignisse) {
 
 <script>
 (function () {
-  const APP_VERSION = '7.6 (2.12.)';
+  const APP_VERSION = '7.7 (8.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -979,7 +979,7 @@ function angeboteAus(ereignisse) {
   const zeitGesprochen = (t) => String(t || '')
     .replace(/(\d{1,2})\.(\d{1,2})\.(?:\d{2,4})?/g, (m, d, mo) => Number(d) + '. ' + (MONATE[Number(mo) - 1] || '') + ' ')
     .replace(/(\d{1,2}):(\d{2})/g, (m, h, mi) => Number(h) + ' Uhr' + (mi === '00' ? '' : ' ' + Number(mi)))
-    .replace(/\s*[–-]\s*/g, ' bis ').replace(/\s+/g, ' ').trim();
+    .replace(/\s*[–-]\s*/g, ' bis ').replace(/\s+/g, ' ').replace(/\bUhr(?: Uhr)+/g, 'Uhr').trim();
   function ansageText(a) {
     const art = a.farbe === 'gold' ? 'Gold-Tour' : (istLaLie(a) && a.preis != null) ? 'Heute laden und liefern' : 'Grüne Tour';
     const teile = [art + ': ' + a.start + ' nach ' + a.ziel];
@@ -1296,7 +1296,7 @@ function angeboteAus(ereignisse) {
     const l = sortiere(farbFilter ? alleImReiter.filter((a) => a.farbe === farbFilter) : alleImReiter);
     if (kartenAnsicht) { $('anzahl').textContent = l.length + (l.length === 1 ? ' Angebot' : ' Angebote'); zeigeUebersicht(l); return; }
     const box = $('liste'); box.textContent = '';
-    if (verbindungWeg) box.appendChild(h('div', { class: 'pc-warnung', role: 'status', text: '⚠️ Keine Verbindung zu ntfy – hat das Handy Internet? ' + (live && stand ? 'Die Liste zeigt den Stand von ' + uhrHM(stand) + ' Uhr. ' : '') + 'Neuer Versuch läuft …' }));
+    if (verbindungWeg) box.appendChild(h('div', { class: 'pc-warnung', role: 'status', text: '⚠️ ' + ((fehlGrund && fehlGrund.lang) || 'Keine Verbindung zum Mitteilungsdienst (ntfy).') + ' ' + (live && stand ? 'Die Liste zeigt den Stand von ' + uhrHM(stand) + ' Uhr. ' : '') + 'Neuer Versuch läuft …' }));
     else if (live) { const z = pcZustand(); if (z.dienst && (z.art === 'aus' || z.art === 'warn')) box.appendChild(h('div', { class: 'pc-warnung' + (z.art === 'warn' ? ' warn' : ''), role: 'status', text: '⚠️ ' + z.lang })); }
     if (live) aktiveAuftraege().forEach((x) => {
       const n = gefundenFuer(x.id), st = rwStatus(x);
@@ -1399,7 +1399,7 @@ function angeboteAus(ereignisse) {
   }
   function standErklaeren() {
     if (!lies('kanal', '')) return hinweis('Kein Kanal eingetragen – öffne deinen persönlichen Link oder trag in den Einstellungen deinen Kanal ein.', 6000);
-    if (verbindungWeg || !live) return hinweis('Keine Verbindung zu ntfy – hat das Handy Internet?' + (live && stand ? ' Die Liste zeigt den Stand von ' + uhrHM(stand) + ' Uhr.' : ''), 6000);
+    if (verbindungWeg || !live) return hinweis(((fehlGrund && fehlGrund.lang) || 'Die Touren werden gerade geladen.') + (live && stand ? ' Die Liste zeigt den Stand von ' + uhrHM(stand) + ' Uhr.' : ''), 6000);
     hinweis(pcZustand().lang, 7000);
   }
   $('stand').addEventListener('click', standErklaeren);
@@ -2008,16 +2008,81 @@ function angeboteAus(ereignisse) {
   // Alle Kanäle in EINER Abfrage (Touren, ⚡ heute, 🔵 Preis, Aufträge, PC-Lebenszeichen). Danach nur noch, was seit dem letzten
   // Mal dazukam (klein und schnell, auch bei schlechtem Netz) – alle 30 Min. einmal komplett neu.
   let alleEv = [], evKanal = '', letztesVoll = 0, ladeLaeuft = false, wiederholung = null, verbindungWeg = false;
+  // 7.7: Warum der Abruf scheiterte – statt immer nur „Keine Verbindung“. Ein einzelner Aussetzer (oft direkt nach dem
+  // Zurückkommen in die App) zeigt noch keine rote Meldung: erst schnell nochmal versuchen, dann in größeren Abständen.
+  let fehlGrund = null, fehlSeit = 0, fehlAnzahl = 0, fehlArten = {}, appFehlerText = '';
+  const FEHL_PAUSEN = [1500, 4000, 10000, 20000, 30000];
+  function ladeFehler(e) {
+    const roh = String((e && e.message) || e || '').slice(0, 60), http = (/^ntfy (\d{3})$/.exec(roh) || [])[1], ding = amHandy ? 'Handy' : 'Gerät';
+    const g = (art, kurz, lang) => ({ art: art, kurz: kurz, lang: lang, roh: roh });
+    if (navigator.onLine === false) return g('offline', 'Kein Internet', 'Das ' + ding + ' hat gerade kein Internet.');
+    if (e && e.name === 'TimeoutError') return g('langsam', 'Internet langsam', 'Das Internet am ' + ding + ' ist gerade zu langsam – der Abruf der Touren hat zu lange gedauert.');
+    if (http === '429') return g('bremse', 'Dienst bremst', 'Der Mitteilungsdienst (ntfy) nimmt von deinem Internetanschluss gerade keine Abrufe an – zu viele in kurzer Zeit. Das gibt sich meist nach ein paar Minuten von selbst.');
+    if (http === '401' || http === '403') return g('zugang', 'Zugang abgelehnt', 'Der Mitteilungsdienst (ntfy) lehnt den Zugang ab (' + http + '). Stimmen Kanal und Zugriffstoken in den Einstellungen (⚙ oben rechts)?');
+    if (http) return g('stoerung', 'Dienst gestört', 'Der Mitteilungsdienst (ntfy) meldet gerade einen Fehler (' + http + ').');
+    return g('netz', 'Keine Verbindung', 'Keine Verbindung zum Mitteilungsdienst (ntfy) – hat das ' + ding + ' Internet?');
+  }
+  // Nach einer Störung einmal kurz in den eigenen Kanal …-diag schreiben, damit sich später nachlesen lässt, woran es lag
+  // (höchstens alle 10 Minuten und 8-mal am Tag; nur Technik, keine persönlichen Daten)
+  function diagSenden(typ, daten) {
+    const kanal = lies('kanal', ''), token = lies('token', '');
+    if (!kanal) return;
+    try {
+      const tag = new Date().toDateString();
+      let z = {}; try { z = JSON.parse(lies('diag', '{}')) || {}; } catch (e) { z = {}; }
+      if (z.tag !== tag) z = { tag: tag, n: 0, t: 0 };
+      if (z.n >= 8 || Date.now() - (z.t || 0) < 10 * 60000) return;
+      z.n++; z.t = Date.now(); schreib('diag', JSON.stringify(z));
+      const c = navigator.connection || {};
+      const d = Object.assign({ typ: typ, v: APP_VERSION, t: Date.now(), handy: amHandy ? 1 : 0,
+        netz: [c.type || '', c.effectiveType || '', c.downlink != null ? c.downlink : '', c.rtt != null ? c.rtt : ''].join('/') }, daten || {});
+      fetch('https://ntfy.sh/' + encodeURIComponent(kanal + '-diag'), { method: 'POST', body: JSON.stringify(d), headers: token ? { Authorization: 'Bearer ' + token } : {} }).catch(() => { /* egal */ });
+    } catch (e) { /* Diagnose ist nicht lebenswichtig */ }
+  }
+  function ladeGescheitert(e) {
+    // NIE Beispieldaten zeigen – die letzten echten Touren bleiben stehen, oben steht der Grund
+    fehlAnzahl++; if (!fehlSeit) fehlSeit = Date.now();
+    fehlGrund = ladeFehler(e);
+    fehlArten[fehlGrund.art] = (fehlArten[fehlGrund.art] || 0) + 1;
+    verbindungWeg = fehlAnzahl >= 2 || fehlGrund.art === 'langsam'; // zu langsam ist kein kurzer Aussetzer – da lief der Abruf schon 20 s und länger
+    if (!live) angebote = [];
+    clearTimeout(wiederholung);
+    wiederholung = setTimeout(() => { if (document.visibilityState === 'visible') lade(); }, FEHL_PAUSEN[Math.min(fehlAnzahl, FEHL_PAUSEN.length) - 1]);
+    try { zeige(verbindungWeg ? fehlGrund.kurz : 'verbinde …'); } catch (e2) { appFehler(e2); }
+  }
+  function ladeWiederGut() {
+    if (verbindungWeg) diagSenden('app-verbindung', { von: fehlSeit, sek: Math.round((Date.now() - fehlSeit) / 1000), versuche: fehlAnzahl, gruende: fehlArten, letzter: fehlGrund ? fehlGrund.roh : '' });
+    verbindungWeg = false; fehlGrund = null; fehlAnzahl = 0; fehlSeit = 0; fehlArten = {};
+  }
+  // Ein Fehler in der App selbst ist kein Verbindungsproblem: festhalten und sagen, was es ist
+  function appFehler(e) {
+    const text = String((e && e.message) || e || 'unbekannt').slice(0, 140);
+    try { console.error('[Frachtradar]', e); } catch (e2) { /* egal */ }
+    if (text === appFehlerText) return;
+    appFehlerText = text;
+    hinweis('⚠️ Fehler in der App: ' + text + ' – bitte an Claude weitergeben. Die Verbindung selbst steht.', 9000);
+    diagSenden('app-fehler', { fehler: text, wo: String((e && e.stack) || '').split('\n').slice(1, 3).join(' | ').slice(0, 200) });
+  }
   async function holeAlle(kanal, token) {
     const topics = ['', '-heute', '-preis', '-auftrag', '-pc'].map((x) => encodeURIComponent(kanal + x)).join(',');
     // 3 Tage zurück: Touren, die schon vorgestern gemeldet wurden und noch gelten (z. B. Ladetag erst morgen), bleiben drin.
     // Was nicht mehr gilt, löscht der Wächter; abgelaufene Ladetage blendet die App selbst aus.
     const voll = evKanal !== kanal || !alleEv.length || Date.now() - letztesVoll > 60 * 60000;
     const seit = voll ? '72h' : String(Math.max(0, alleEv.reduce((m, e) => Math.max(m, e.time || 0), 0) - 15));
-    const r = await fetch('https://ntfy.sh/' + topics + '/json?poll=1&since=' + seit,
-      { headers: token ? { Authorization: 'Bearer ' + token } : {}, signal: AbortSignal.timeout ? AbortSignal.timeout(voll ? 25000 : 12000) : undefined });
-    if (!r.ok) throw new Error('ntfy ' + r.status);
-    const neu = (await r.text()).split('\n').filter(Boolean).map((z) => { try { return JSON.parse(z); } catch (e) { return null; } }).filter((e) => e && e.id);
+    // 7.7: Zeitgrenze großzügiger (langsames Netz: lieber länger warten als abbrechen) – sie gilt auch fürs Herunterladen
+    const ab = typeof AbortController === 'function' ? new AbortController() : null;
+    let zuLang = false, text = '';
+    const uhr = setTimeout(() => { zuLang = true; if (ab) ab.abort(); }, voll ? 45000 : 20000);
+    try {
+      const r = await fetch('https://ntfy.sh/' + topics + '/json?poll=1&since=' + seit,
+        { headers: token ? { Authorization: 'Bearer ' + token } : {}, signal: ab ? ab.signal : undefined });
+      if (!r.ok) throw new Error('ntfy ' + r.status);
+      text = await r.text();
+    } catch (e) {
+      if (zuLang) { const f = new Error('Zeit abgelaufen'); f.name = 'TimeoutError'; throw f; }
+      throw e;
+    } finally { clearTimeout(uhr); }
+    const neu = text.split('\n').filter(Boolean).map((z) => { try { return JSON.parse(z); } catch (e) { return null; } }).filter((e) => e && e.id);
     if (voll) { alleEv = neu; letztesVoll = Date.now(); evKanal = kanal; }
     else { const da = new Set(alleEv.map((e) => e.id)); neu.forEach((e) => { if (!da.has(e.id)) alleEv.push(e); }); }
     const grenze = Date.now() / 1000 - 72 * 3600;
@@ -2030,12 +2095,14 @@ function angeboteAus(ereignisse) {
     if (!kanal) { live = false; verbindungWeg = false; angebote = []; stand = null; return zeige('Kein Kanal'); } // nie erfundene Touren zeigen
     if (ladeLaeuft) return;
     ladeLaeuft = true; clearTimeout(wiederholung);
-    $('stand-text').textContent = 'lädt …'; $('neu').classList.add('dreht');
+    if (!verbindungWeg) $('stand-text').textContent = 'lädt …';
+    $('neu').classList.add('dreht');
     if (!live && !$('liste').children.length) { const l = $('liste'); for (let i = 0; i < 4; i++) l.appendChild(h('div', { class: 'zeile platzhalter', 'aria-hidden': 'true' })); }
+    let alle = null;
+    try { alle = await holeAlle(kanal, token); } catch (e) { ladeLaeuft = false; ladeGescheitert(e); return; }
     try {
-      const alle = await holeAlle(kanal, token);
       const teile = [alle.touren], auftragEv = alle.auftrag, pcEv = alle.pc;
-      verbindungWeg = false;
+      ladeWiederGut();
       if (pcEv) pcAus(pcEv);
       pcAktivT = teile.flat().reduce((m, e) => Math.max(m, e && (e.event === 'message' || e.event === 'message_delete') ? (e.time || 0) * 1000 : 0), 0);
       if (auftragEv) { try { auftraegeAus(auftragEv); auftraegeMerken(); } catch (e) { /* egal */ } }
@@ -2062,19 +2129,16 @@ function angeboteAus(ereignisse) {
       zeige('Live · ' + stand.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ' Uhr');
       zeigeAlarm();
     } catch (e) {
-      // Keine Verbindung: NIE Beispieldaten zeigen – die letzten echten Touren bleiben stehen, oben steht rot „Keine Verbindung“
-      verbindungWeg = true;
-      if (!live) angebote = [];
-      zeige('Keine Verbindung');
-      wiederholung = setTimeout(() => { if (document.visibilityState === 'visible') lade(); }, 10000);
+      appFehler(e); // 7.7: kein Verbindungsproblem – nicht als solches ausgeben
+      try { zeige(live && stand ? 'Live · ' + stand.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ' Uhr' : 'Fehler in der App'); } catch (e2) { /* steht schon im Hinweis */ }
     } finally { ladeLaeuft = false; }
   }
   function zeige(standText) {
     // „Live“ nur, wenn auch am PC alles läuft – sonst steht da, was los ist (PC offline, Timocom abgemeldet, Liste steht)
-    const z = verbindungWeg ? { art: 'aus', kurz: 'Keine Verbindung' + (live && stand ? ' · Stand ' + uhrHM(stand) : '') } : live ? pcZustand() : null;
+    const z = verbindungWeg ? { art: 'aus', kurz: ((fehlGrund && fehlGrund.kurz) || 'Keine Verbindung') + (live && stand ? ' · Stand ' + uhrHM(stand) : '') } : live ? pcZustand() : null;
     $('stand-text').textContent = z && z.kurz ? z.kurz : standText;
     $('stand').className = 'stand' + (z ? ' z-' + z.art : '');
-    $('neu').classList.toggle('dreht', /lädt/.test(standText));
+    $('neu').classList.toggle('dreht', /lädt|verbinde/.test(standText));
     document.body.classList.toggle('ist-live', !!live);
     $('beispiel').hidden = live || !!lies('kanal', '');
     zeigeReiter(); zeigeListe();
