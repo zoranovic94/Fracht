@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      13.2
+// @version      13.3
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -231,7 +231,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '13.2';
+  const WAECHTER_VERSION = '13.3';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -263,9 +263,13 @@
   var LISTE_MAX_BYTES = 3800;   // ntfy nimmt höchstens 4.096 Bytes je Mitteilung
   var LISTE_SAMMELN_S = 60;     // so lange höchstens auf weitere stille Touren warten
   var LISTE_WEG_TAKT_S = 180;   // nur Weggefallene: höchstens alle 3 Minuten eine Liste
-  var LISTE_ABSTAND_S = 6;      // Mindestabstand zwischen zwei Listen (ntfy bremst bei zu vielen Anfragen)
+  var LISTE_ABSTAND_S = 6;      // Mindestabstand zwischen zwei Durchgängen (ntfy bremst bei zu vielen Anfragen)
+  var LISTE_AM_STUECK = 8;      // 13.3: höchstens so viele Mitteilungen direkt hintereinander (ein Durchgang)
   var listeLaeuft = false, listeLetzte = 0, listeFehl = 0, listeWarteBis = 0;
   var echtWegT = {}; // Tour-Nummer -> wann zuletzt eine ntfy-Mitteilung dazu gelöscht wurde
+  var listeTaktT = Date.now(); // 13.3: letzter Takt der Uhr – liegt der Tab im Hintergrund, tickt sie nur noch etwa einmal je Minute
+  var listeSchon = {}, listeSchonN = 0; // 13.3: schon verschickt – nie doppelt senden, auch wenn das Streichen im Speicher nicht klappt
+  var listeLaufNr = 0, listeLaufT = 0;  // 13.3: hängt ein Durchgang (über 3 Min.), darf der nächste trotzdem starten
   function bytesVon(t) { try { return new TextEncoder().encode(String(t)).length; } catch (e) { return String(t).length * 3; } }
   function listeAn() { try { return einst.stillBuendeln !== false && !!ntfyToken(); } catch (e) { return false; } }
   function listeLesen() { const q = lade('liste', null); return q && Array.isArray(q.neu) && Array.isArray(q.weg) ? q : { neu: [], weg: [] }; }
@@ -310,48 +314,64 @@
   }
   // Warteliste verschicken: Touren, sobald eine Mitteilung voll ist oder die älteste lange genug wartet; Weggefallene
   // fahren in derselben Mitteilung mit (kostet nichts extra) – allein gehen sie höchstens alle 3 Minuten raus.
-  async function listeSenden(sofort) {
-    if (listeLaeuft || !binLeiter) return false;
-    const q = listeLesen();
-    if (!q.neu.length && !q.weg.length) return false;
-    const jetzt = Date.now();
-    if (!sofort && (jetzt - listeLetzte < LISTE_ABSTAND_S * 1000 || jetzt < listeWarteBis)) return false;
+  // 13.3: Ein Durchgang verschickt alles, was fällig ist – bis zu 8 Mitteilungen direkt hintereinander. Vorher ging je Takt
+  // der Uhr nur eine raus; liegt der Timocom-Tab im Hintergrund, tickt die Uhr des Browsers aber nur noch einmal je Minute –
+  // dann kamen höchstens 4–5 stille Touren je Minute durch (gemessen am 8.12.: Touren bis zu 2 Minuten in der Warteliste).
+  // „gebremst“ = die Uhr tickt gerade so selten: dann geht bei jedem Takt alles Wartende raus (die nächste Gelegenheit ist weit).
+  function listeFaellig(q, jetzt, gebremst) {
     const alter = (l) => l.reduce((m, x) => Math.max(m, jetzt - (x.e || jetzt)), 0);
-    const faellig = sofort
-      || (q.neu.length && (alter(q.neu) >= LISTE_SAMMELN_S * 1000 || bytesVon(JSON.stringify(q.neu)) >= LISTE_MAX_BYTES - 700))
-      || (q.weg.length && (alter(q.weg) >= (notbetrieb() ? 600 : LISTE_WEG_TAKT_S) * 1000 || q.weg.length >= 100));
-    if (!faellig) return false;
-    const sek = (x) => Math.max(0, Math.round((jetzt - (x.e || jetzt)) / 1000));
-    const d = { v: WAECHTER_VERSION, t: jetzt, neu: [], weg: [], z: [] };
-    let platz = LISTE_MAX_BYTES - bytesVon(JSON.stringify(d));
-    const rausNeu = [], rausWeg = [];
-    for (const x of q.neu) {
-      const y = { s: x.s, k: x.k, ti: x.ti, m: x.m, c: x.c, a: x.a, e: sek(x) };
-      const b = bytesVon(JSON.stringify(y)) + 1;
-      if (b > platz) break;
-      d.neu.push(y); rausNeu.push(x); platz -= b;
-    }
-    for (const x of q.weg) {
-      const b = bytesVon(JSON.stringify(x.s)) + String(sek(x)).length + 2;
-      if (b > platz) break;
-      d.weg.push(x.s); d.z.push(sek(x)); rausWeg.push(x); platz -= b;
-    }
-    if (!d.neu.length && !d.weg.length) return false;
-    listeLaeuft = true;
-    try {
-      const ok = await listePost(d);
-      // kam nicht an: später nochmal – nichts geht verloren. Mit wachsender Pause (20 s, 40 s … höchstens 5 Min.), damit ntfy nicht zusätzlich bremst
-      if (!ok) { listeFehl++; listeWarteBis = Date.now() + Math.min(300, 20 * Math.pow(2, Math.min(listeFehl, 5) - 1)) * 1000; return false; }
-      listeFehl = 0; listeWarteBis = 0; listeLetzte = Date.now();
-      // nur das streichen, was wirklich verschickt wurde – was inzwischen dazukam oder neu gefasst wurde, bleibt
-      const jetztQ = listeLesen();
-      jetztQ.neu = jetztQ.neu.filter((y) => !rausNeu.some((x) => x.s === y.s && x.k === y.k && x.e === y.e));
-      jetztQ.weg = jetztQ.weg.filter((y) => !rausWeg.some((x) => x.s === y.s && x.e === y.e));
-      speichere('liste', jetztQ);
-      state.listenGesendet = (state.listenGesendet || 0) + 1; state.listenTouren = (state.listenTouren || 0) + d.neu.length; state.listenWeg = (state.listenWeg || 0) + d.weg.length;
-      return true;
-    } finally { listeLaeuft = false; }
+    return !!((q.neu.length && (gebremst || alter(q.neu) >= LISTE_SAMMELN_S * 1000 || bytesVon(JSON.stringify(q.neu)) >= LISTE_MAX_BYTES - 700))
+      || (q.weg.length && (alter(q.weg) >= (notbetrieb() ? 600 : LISTE_WEG_TAKT_S - (gebremst ? 60 : 0)) * 1000 || q.weg.length >= 100)));
   }
+  const listeKeyN = (x) => 'n' + x.s + '|' + x.k + '|' + x.e, listeKeyW = (x) => 'w' + x.s + '|' + x.e;
+  async function listeSenden(sofort, gebremst) {
+    if (!binLeiter || (listeLaeuft && Date.now() - listeLaufT < 3 * 60 * 1000)) return false;
+    const lauf = ++listeLaufNr;
+    listeLaeuft = true; listeLaufT = Date.now();
+    let verschickt = 0;
+    try {
+      for (let runde = 0; runde < LISTE_AM_STUECK; runde++) {
+        const q = listeLesen();
+        q.neu = q.neu.filter((x) => !listeSchon[listeKeyN(x)]); q.weg = q.weg.filter((x) => !listeSchon[listeKeyW(x)]);
+        if (!q.neu.length && !q.weg.length) break;
+        const jetzt = Date.now();
+        if (!sofort && (jetzt < listeWarteBis || (runde === 0 && jetzt - listeLetzte < LISTE_ABSTAND_S * 1000))) break;
+        if (!(sofort && runde === 0) && !listeFaellig(q, jetzt, gebremst)) break;
+        const sek = (x) => Math.max(0, Math.round((jetzt - (x.e || jetzt)) / 1000));
+        const d = { v: WAECHTER_VERSION, t: jetzt, neu: [], weg: [], z: [] };
+        let platz = LISTE_MAX_BYTES - bytesVon(JSON.stringify(d));
+        const rausNeu = [], rausWeg = [];
+        for (const x of q.neu) {
+          const y = { s: x.s, k: x.k, ti: x.ti, m: x.m, c: x.c, a: x.a, e: sek(x) };
+          const b = bytesVon(JSON.stringify(y)) + 1;
+          if (b > platz) break;
+          d.neu.push(y); rausNeu.push(x); platz -= b;
+        }
+        for (const x of q.weg) {
+          const b = bytesVon(JSON.stringify(x.s)) + String(sek(x)).length + 2;
+          if (b > platz) break;
+          d.weg.push(x.s); d.z.push(sek(x)); rausWeg.push(x); platz -= b;
+        }
+        if (!d.neu.length && !d.weg.length) break;
+        const ok = await listePost(d);
+        // kam nicht an: später nochmal – nichts geht verloren. Mit wachsender Pause (20 s, 40 s … höchstens 5 Min.), damit ntfy nicht zusätzlich bremst
+        if (!ok) { if (lauf === listeLaufNr) { listeFehl++; listeWarteBis = Date.now() + Math.min(300, 20 * Math.pow(2, Math.min(listeFehl, 5) - 1)) * 1000; } break; }
+        listeFehl = 0; listeWarteBis = 0; listeLetzte = Date.now(); verschickt++;
+        if (listeSchonN > 20000) { listeSchon = {}; listeSchonN = 0; }
+        rausNeu.forEach((x) => { listeSchon[listeKeyN(x)] = 1; listeSchonN++; }); rausWeg.forEach((x) => { listeSchon[listeKeyW(x)] = 1; listeSchonN++; });
+        // nur das streichen, was wirklich verschickt wurde – was inzwischen dazukam oder neu gefasst wurde, bleibt
+        const jetztQ = listeLesen();
+        jetztQ.neu = jetztQ.neu.filter((y) => !rausNeu.some((x) => x.s === y.s && x.k === y.k && x.e === y.e));
+        jetztQ.weg = jetztQ.weg.filter((y) => !rausWeg.some((x) => x.s === y.s && x.e === y.e));
+        speichere('liste', jetztQ);
+        state.listenGesendet = (state.listenGesendet || 0) + 1; state.listenTouren = (state.listenTouren || 0) + d.neu.length; state.listenWeg = (state.listenWeg || 0) + d.weg.length;
+        if (lauf !== listeLaufNr) break; // inzwischen läuft ein neuerer Durchgang (dieser hing zu lange) – der macht weiter
+      }
+      return verschickt > 0;
+    } finally { if (lauf === listeLaufNr) listeLaeuft = false; }
+  }
+  // Anstoß ohne Uhr: bei jeder Timocom-Liste und nach jedem Melden (das läuft auch im Hintergrund-Tab ungebremst)
+  function listeAnstoss() { try { listeSenden(false, false).catch(() => { /* später nochmal */ }); } catch (e) { /* egal */ } }
 
   function sende(titel, text, prio, tag, extra, wichtig) {
     const nachricht = baueNachricht(titel, text, prio, tag, extra);
@@ -802,6 +822,7 @@
       return;
     }
     if (status !== 200) return;
+    listeAnstoss(); // 13.3: Sammellisten nicht nur im Takt der Uhr verschicken
 
     const daten = typeof antwort === 'string' ? JSON.parse(antwort) : antwort;
     const zeilen = daten && daten.invocationResult && daten.invocationResult.filteredOfferRows;
@@ -3376,6 +3397,7 @@
     });
     for (const s in state.bestes) if (!s.startsWith(new Date().toDateString())) delete state.bestes[s];
     speichere('bestes', state.bestes);
+    listeAnstoss(); // 13.3: ist eine Sammel-Mitteilung voll, geht sie gleich raus
     const rest = passend.length - einzeln.length + uebersprungen;
     if (rest > 0) {
       sende('+' + rest + ' weitere neue Frachten',
@@ -4126,7 +4148,9 @@
   setTimeout(() => { if (binLeiter) kontingentPruefen(); }, 6000);
   setInterval(() => { if (binLeiter) kontingentPruefen(); }, 5 * MIN);
   // 13.2: Sammellisten für die Fracht-App (stille Touren + Weggefallene) verschicken
-  setInterval(() => { try { listeSenden(false).catch(() => { /* später nochmal */ }); } catch (e) { /* egal */ } }, 5000);
+  setInterval(() => {
+    try { const jetzt = Date.now(), takt = jetzt - listeTaktT; listeTaktT = jetzt; listeSenden(false, takt > 20000).catch(() => { /* später nochmal */ }); } catch (e) { /* egal */ }
+  }, 5000);
   // Sammelmeldung „🔵 Preis abklären“ regelmäßig verschicken
   setInterval(() => { try { sammelSenden(false); } catch (e) { /* egal */ } }, MIN);
   // Kasten sicher anzeigen, auch wenn Timocom ihn beim Seitenaufbau entfernt
