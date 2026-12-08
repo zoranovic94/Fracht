@@ -740,21 +740,54 @@ function angeboteAus(ereignisse) {
   const nachId = new Map(), weg = new Set();
   ereignisse.slice().sort((x, y) => (x.time || 0) - (y.time || 0)).forEach((e) => {
     const sid = e.sequence_id || e.id;
-    if (e.event === 'message_delete') { weg.add(e.topic + '|' + sid); nachId.delete(e.topic + '|' + sid); return; }
+    if (e.event === 'message_delete') {
+      // 7.8: „weg“ aus einer Sammelliste gilt nur für Fassungen, die auch über eine Sammelliste kamen – eine Tour, die als
+      // ntfy-Mitteilung (mit Ton) gemeldet wurde, nimmt nur das Löschen bei ntfy heraus
+      if (e.nurListe) { const da = nachId.get(e.topic + '|' + sid); if (da && da.ausListe) nachId.delete(e.topic + '|' + sid); return; }
+      weg.add(e.topic + '|' + sid); nachId.delete(e.topic + '|' + sid); return;
+    }
     if (e.event !== 'message') return;
     const a = parseMeldung(e);
     // Löschen gilt nur für ältere Fassungen: meldet der Wächter dieselbe Tour danach neu (gleiche Nummer, z. B. Preis geändert
     // oder wieder in der Liste), erscheint sie wieder
-    if (a) { weg.delete(e.topic + '|' + sid); nachId.set(e.topic + '|' + sid, a); }
+    if (a) { if (e.ausListe) a.ausListe = true; weg.delete(e.topic + '|' + sid); nachId.set(e.topic + '|' + sid, a); }
   });
   return Array.from(nachId.values());
+}
+// 7.8: Sammellisten (Kanal …-liste, ab Wächter 13.2). Touren ohne Ton kommen nicht mehr einzeln als ntfy-Mitteilung, sondern zu
+// mehreren in einer: { neu: [{ s: Nummer, k: Kanal ('' | 'h' | 'p'), ti: Titel, m: Text, c: Link, a: [Knopf-Adressen], e: Alter in s }],
+// weg: [Nummern], z: [Alter in s] }. Daraus werden hier dieselben Ereignisse, wie sie sonst einzeln von ntfy kommen.
+// Die Listen werden der Reihe nach gelesen; je Tour-Nummer läuft die Zeit nie rückwärts (so zählt immer der jüngste Eintrag).
+function listeAus(liste, kanal) {
+  const aus = [], KZ = { h: '-heute', p: '-preis' }, ALLE = ['', '-heute', '-preis'], zuletzt = {};
+  (liste || []).filter((f) => f && f.event === 'message' && f.message).slice().sort((x, y) => (x.time || 0) - (y.time || 0)).forEach((f) => {
+    let d = null;
+    try { d = JSON.parse(f.message); } catch (e) { return; }
+    if (!d || typeof d !== 'object') return;
+    const t = f.time || 0;
+    const zeit = (sid, alter) => { const z = Math.max(t - Math.max(0, Number(alter) || 0), zuletzt[sid] || 0); zuletzt[sid] = z; return z; };
+    (Array.isArray(d.neu) ? d.neu : []).forEach((x, i) => {
+      if (!x || !x.s || !x.ti) return;
+      const sid = String(x.s), z = zeit(sid, x.e), topic = kanal + (KZ[x.k] || '');
+      // stand dieselbe Tour vorher in einem anderen Reiter (z. B. erst ohne Preis, jetzt mit), fällt die alte Fassung dort weg
+      ALLE.forEach((k) => { if (kanal + k !== topic) aus.push({ event: 'message_delete', nurListe: true, id: f.id + '.' + i + 'x' + k, time: z, topic: kanal + k, sequence_id: sid }); });
+      aus.push({ event: 'message', ausListe: true, id: f.id + '.' + i, time: z, topic: topic, sequence_id: sid, title: String(x.ti), message: String(x.m || ''),
+        click: String(x.c || ''), actions: (Array.isArray(x.a) ? x.a : []).map((u) => ({ url: String(u) })), priority: 2 });
+    });
+    (Array.isArray(d.weg) ? d.weg : []).forEach((s0, i) => {
+      if (!s0) return;
+      const sid = String(s0), z = zeit(sid, (Array.isArray(d.z) ? d.z : [])[i]);
+      ALLE.forEach((k) => aus.push({ event: 'message_delete', nurListe: true, id: f.id + '.w' + i + k, time: z, topic: kanal + k, sequence_id: sid }));
+    });
+  });
+  return aus;
 }
 // PARSER-END
 </script>
 
 <script>
 (function () {
-  const APP_VERSION = '7.7 (8.12.)';
+  const APP_VERSION = '7.8 (8.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -2064,7 +2097,7 @@ function angeboteAus(ereignisse) {
     diagSenden('app-fehler', { fehler: text, wo: String((e && e.stack) || '').split('\n').slice(1, 3).join(' | ').slice(0, 200) });
   }
   async function holeAlle(kanal, token) {
-    const topics = ['', '-heute', '-preis', '-auftrag', '-pc'].map((x) => encodeURIComponent(kanal + x)).join(',');
+    const topics = ['', '-heute', '-preis', '-auftrag', '-pc', '-liste'].map((x) => encodeURIComponent(kanal + x)).join(','); // 7.8: -liste = Touren ohne Ton, gebündelt
     // 3 Tage zurück: Touren, die schon vorgestern gemeldet wurden und noch gelten (z. B. Ladetag erst morgen), bleiben drin.
     // Was nicht mehr gilt, löscht der Wächter; abgelaufene Ladetage blendet die App selbst aus.
     const voll = evKanal !== kanal || !alleEv.length || Date.now() - letztesVoll > 60 * 60000;
@@ -2088,7 +2121,7 @@ function angeboteAus(ereignisse) {
     const grenze = Date.now() / 1000 - 72 * 3600;
     alleEv = alleEv.filter((e) => (e.time || 0) >= grenze);
     const nach = (x) => alleEv.filter((e) => e.topic === kanal + x);
-    return { touren: alleEv.filter((e) => e.topic === kanal || e.topic === kanal + '-heute' || e.topic === kanal + '-preis'), auftrag: nach('-auftrag'), pc: nach('-pc') };
+    return { touren: alleEv.filter((e) => e.topic === kanal || e.topic === kanal + '-heute' || e.topic === kanal + '-preis'), auftrag: nach('-auftrag'), pc: nach('-pc'), liste: nach('-liste') };
   }
   async function lade() {
     const kanal = lies('kanal', ''), token = lies('token', '');
@@ -2101,10 +2134,13 @@ function angeboteAus(ereignisse) {
     let alle = null;
     try { alle = await holeAlle(kanal, token); } catch (e) { ladeLaeuft = false; ladeGescheitert(e); return; }
     try {
-      const teile = [alle.touren], auftragEv = alle.auftrag, pcEv = alle.pc;
+      // 7.8: Touren aus den Sammellisten dazu – nach Zeit einsortiert; bei gleicher Sekunde steht die ntfy-Mitteilung hinten (sie zählt)
+      let ausListen = [];
+      try { ausListen = listeAus(alle.liste, kanal); } catch (e) { ausListen = []; }
+      const teile = [ausListen.concat(alle.touren).sort((x, y) => (x.time || 0) - (y.time || 0))], auftragEv = alle.auftrag, pcEv = alle.pc;
       ladeWiederGut();
       if (pcEv) pcAus(pcEv);
-      pcAktivT = teile.flat().reduce((m, e) => Math.max(m, e && (e.event === 'message' || e.event === 'message_delete') ? (e.time || 0) * 1000 : 0), 0);
+      pcAktivT = alle.touren.concat(alle.liste || []).reduce((m, e) => Math.max(m, e && (e.event === 'message' || e.event === 'message_delete') ? (e.time || 0) * 1000 : 0), 0);
       if (auftragEv) { try { auftraegeAus(auftragEv); auftraegeMerken(); } catch (e) { /* egal */ } }
       nahNachholen();
       const heute0 = new Date(); heute0.setHours(0, 0, 0, 0);
