@@ -804,7 +804,7 @@ function listeAus(liste, kanal) {
 
 <script>
 (function () {
-  const APP_VERSION = '8.1 (16.12.)';
+  const APP_VERSION = '8.2 (16.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -1351,7 +1351,8 @@ function listeAus(liste, kanal) {
     if (live) aktiveAuftraege().forEach((x) => {
       const n = gefundenFuer(x.id), st = rwStatus(x);
       const sieht = reiter === 'rueck' && !n ? rwSieht(x) : '';
-      const txt = '🔙 Rücktouren ab ' + x.ort + (x.manuell && x.zielName ? ' → ' + x.zielName : '') + ' · ' + (n ? n + ' gefunden' : 'noch nichts gefunden') + ' · ' + (x.ok ? '✓ PC sucht' : st.warn ? '⚠️ PC antwortet nicht' : '… wird geschickt') +
+      // 8.2: „frei ab“ und „eigene Tour“ dazu – zwei Suchen ab demselben Ort sind sonst nicht zu unterscheiden
+      const txt = '🔙 Rücktouren ab ' + x.ort + (x.manuell && x.zielName ? ' → ' + x.zielName : '') + (x.manuell ? ' (eigene Tour)' : ' (angenommene Tour)') + ' · frei ab ' + wannKurz(x.ende) + ' · ' + (n ? n + ' gefunden' : 'noch nichts gefunden') + ' · ' + (x.ok ? '✓ PC sucht' : st.warn ? '⚠️ PC antwortet nicht' : '… wird geschickt') +
         (sieht ? ' · ' + sieht : '') + (reiter !== 'rueck' && x.kd ? ' · 💶 kostendeckend heim' : '');
       box.appendChild(h('div', { class: 'gruppe rw-leiste' },
         reiter === 'rueck' ? h('span', { text: txt }) : h('button', { type: 'button', class: 'rw-zeigen', onclick: zeigeRueckReiter }, txt + ' · ', h('u', { text: 'anzeigen ›' })),
@@ -1488,7 +1489,8 @@ function listeAus(liste, kanal) {
       if (d.typ === 'an') {
         if (alt && !alt.seitServer && Math.abs((alt.seit || 0) - t) < 6e5) { alt.seitServer = t; return; } // die eigene Meldung von hier
         if (alt && t <= ab) return;
-        auftraege[d.id] = { id: d.id, tour: String(d.tour || ''), ort: String(d.ort || ''), lat: Number(d.lat), lon: Number(d.lon), ende: Number(d.ende) || t, seit: t, seitServer: t, ok: 0, aus: 0, grundAus: '', kd: !!d.kd };
+        auftraege[d.id] = { id: d.id, tour: String(d.tour || ''), ort: String(d.ort || ''), lat: Number(d.lat), lon: Number(d.lon), ende: Number(d.ende) || t, seit: t, seitServer: t, ok: 0, aus: 0, grundAus: '', kd: !!d.kd,
+          manuell: !!d.manuell, zielName: d.manuell ? String(d.zielName || '') : '', zielLat: isFinite(Number(d.zielLat)) && d.zielLat !== null ? Number(d.zielLat) : null, zielLon: isFinite(Number(d.zielLon)) && d.zielLon !== null ? Number(d.zielLon) : null }; // 8.2: auch „eigene Tour“ übernehmen
       } else if (alt && d.typ === 'aus' && t >= ab && !alt.aus) { alt.aus = t; alt.grundAus = 'beendet'; }
       else if (alt && d.typ === 'kd' && t >= ab) { alt.kd = !!Number(d.an); } // 8.0: Haken „kostendeckend heim“ (auch von einem anderen Handy)
       else if (alt && d.typ === 'ok' && t >= ab) { alt.ok = alt.ok || t; if (d.aus && !alt.aus) { alt.aus = t; alt.grundAus = String(d.aus); } if (d.kd != null) alt.kdOk = !!Number(d.kd); }
