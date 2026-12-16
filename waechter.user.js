@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      13.6
+// @version      13.7
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -234,7 +234,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '13.6';
+  const WAECHTER_VERSION = '13.7';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -2764,17 +2764,25 @@
       auftraegeAnwenden(ms);
     } catch (e) { /* nächstes Mal */ }
   }
-  // 13.6: Haken „kostendeckend heim reicht“ (typ 'kd'). Zählt immer die neueste Meldung je Suche – auch wenn ein älterer Wächter
-  // (13.5) sie schon als gelesen abgehakt hat, ohne sie zu kennen. Gibt true zurück, wenn es so eine Meldung war.
+  // 13.6: Haken „kostendeckend heim reicht“ (typ 'kd') · 13.7: „frei ab“ ändern (typ 'frei', z. B. „sofort“ oder eine Uhrzeit).
+  // Zählt immer die neueste Meldung je Suche – auch wenn ein älterer Wächter sie schon als gelesen abgehakt hat, ohne sie zu kennen.
+  // Gibt true zurück, wenn es so eine Meldung war.
   function kdMeldung(m) {
     let d = null; try { d = JSON.parse(m.message); } catch (e) { return false; }
-    if (!d || d.typ !== 'kd' || typeof d.id !== 'string') return false;
-    const a = state.auftraege[d.id], t = (m.time || 0) * 1000;
-    if (!a || t <= (a.kdT || 0)) return true;
-    a.kdT = t;
-    const an = !!Number(d.an);
-    if (!!a.kd !== an) { a.kd = an; a.gesehen = {}; a.letzte = 0; a.wegLetzte = 0; } // schon gesehene Angebote neu rechnen
-    auftragMelden({ typ: 'ok', id: d.id, t: Date.now(), kd: an ? 1 : 0 });
+    if (!d || (d.typ !== 'kd' && d.typ !== 'frei') || typeof d.id !== 'string') return false;
+    const a = state.auftraege[d.id], t = (m.time || 0) * 1000, feld = d.typ === 'kd' ? 'kdT' : 'freiT';
+    if (!a || t <= (a[feld] || 0)) return true;
+    a[feld] = t;
+    if (d.typ === 'kd') {
+      const an = !!Number(d.an);
+      if (!!a.kd !== an) { a.kd = an; a.gesehen = {}; a.letzte = 0; a.wegLetzte = 0; } // schon gesehene Angebote neu rechnen
+      auftragMelden({ typ: 'ok', id: d.id, t: Date.now(), kd: an ? 1 : 0 });
+    } else {
+      const ende = Number(d.ende);
+      if (!(ende > 0)) return true;
+      if (a.ende !== ende) { a.ende = ende; a.gesehen = {}; a.letzte = 0; a.wegLetzte = 0; } // ab der neuen Zeit neu rechnen
+      auftragMelden({ typ: 'ok', id: d.id, t: Date.now(), frei: ende });
+    }
     return 'neu';
   }
   function auftraegeAnwenden(ms) {
@@ -2792,7 +2800,7 @@
         const a = state.auftraege[d.id] = {
           id: d.id, tour: String(d.tour || '').slice(0, 80), ort: String(d.ort || '').slice(0, 40), plz: String(d.plz || '').replace(/\D/g, '').slice(0, 5),
           lat: ziel.lat, lon: ziel.lon, ende: Number(d.ende) > 0 ? Number(d.ende) : (m.time || 0) * 1000, seit: (m.time || 0) * 1000, gesehen: {}, gefunden: 0,
-          kdT: (m.time || 0) * 1000, // 13.6: ältere „kostendeckend“-Meldungen gelten nicht für diese (neu gestartete) Suche
+          kdT: (m.time || 0) * 1000, freiT: (m.time || 0) * 1000, // 13.6/13.7: ältere „kostendeckend“-/„frei ab“-Meldungen gelten nicht für diese (neu gestartete) Suche
         };
         if (d.manuell) {
           a.manuell = true;
@@ -2885,7 +2893,9 @@
       const id = o.publicOfferId, preis = o.price ? o.price.amount : null, g = a.gesehen[id];
       if (g && g.f && g.p === preis) continue;
       // 12.8: ohne Preis nur, wenn die Ladestelle höchstens 30 km vom Entladeort weg ist (sonst zu viel Lärm)
-      if (!preis) { const lk = koord((o.loadingplaces || [])[0]); if (!lk || kmLuft(lk, pos) > OHNE_PREIS_ANSCHLUSS_KM) { a.gesehen[id] = { p: preis, f: 1 }; continue; } }
+      // 13.7 (Wunsch vom 16.12.): ohne Preis im ganzen Umkreis, wenn die Tour Richtung Heimat geht (die Richtung prüft die nächste Zeile) –
+      // nur bei nahen Zielen (Anschluss in jede Richtung) bleibt es bei höchstens 30 km, sonst wäre es zu viel
+      if (!preis) { const lk = koord((o.loadingplaces || [])[0]); if (!lk || (nah && kmLuft(lk, pos) > OHNE_PREIS_ANSCHLUSS_KM)) { a.gesehen[id] = { p: preis, f: 1 }; continue; } }
       const heimwaerts = nah || richtungHeim(o, abKm, zielP);
       if (!heimwaerts && !lohntWoandershin(o)) { a.gesehen[id] = { p: preis, f: 1 }; continue; }
       if (state.aktiv[id]) { a.gesehen[id] = { p: preis, f: 1 }; continue; } // schon gemeldet (z. B. von der normalen Suche)
@@ -2906,15 +2916,16 @@
 
   // ------------------- 🛣️ 12.9: Rückladungen auf dem Weg -------------------
   // Liegt der Abladeort weit weg (ab 150 km vom Ziel), sucht der Wächter zusätzlich an Punkten auf der Strecke zwischen
-  // Abladeort und Ziel (alle 90 km, je 50 km Umkreis) nach Ladungen, die Richtung Ziel gehen. Gerechnet wird ab dem Abladeort –
-  // die Leerfahrt bis zur Ladestelle ist also mit drin. Ohne Preis wird hier nichts gemeldet (Umweg lässt sich sonst nicht bewerten).
-  var WEG_AB_KM = 150, WEG_ABSTAND_KM = 90, WEG_RADIUS_KM = 50, WEG_RUNDE_MIN = 6; // var: auch vor dieser Zeile gefahrlos lesbar (Box)
+  // Abladeort und Ziel (ab 13.7 alle 80 km bis 40 km vor dem Ziel, je 50 km Umkreis) nach Ladungen, die Richtung Ziel gehen. Gerechnet wird ab dem Abladeort –
+  // die Leerfahrt bis zur Ladestelle ist also mit drin. Ab 13.7 auch ohne Preis (🔵, mit Mindestpreis ab dem Abladeort).
+  // 13.7: Suchpunkte alle 80 km bis 40 km vor dem Ziel (vorher alle 90 km bis 60 km davor – Emden → Duisburg hatte nur einen Punkt)
+  var WEG_AB_KM = 150, WEG_ABSTAND_KM = 80, WEG_RADIUS_KM = 50, WEG_RUNDE_MIN = 6, WEG_BIS_VOR_ZIEL_KM = 40; // var: auch vor dieser Zeile gefahrlos lesbar (Box)
   function wegPunkte(a) {
     if (!a || !isFinite(a.lat) || !isFinite(a.lon)) return [];
     const U = { lat: Number(a.lat), lon: Number(a.lon) }, Z = zielPunkt(a), d = kmLuft(U, Z);
     if (!(d >= WEG_AB_KM)) return [];
     const pkt = [];
-    for (let km = WEG_ABSTAND_KM; km <= d - 60 && pkt.length < 5; km += WEG_ABSTAND_KM) {
+    for (let km = WEG_ABSTAND_KM; km <= d - WEG_BIS_VOR_ZIEL_KM && pkt.length < 5; km += WEG_ABSTAND_KM) {
       const f = km / d; pkt.push({ lat: U.lat + (Z.lat - U.lat) * f, lon: U.lon + (Z.lon - U.lon) * f, km: Math.round(km) });
     }
     return pkt;
@@ -2930,12 +2941,14 @@
   // Ort für den Suchpunkt (wie Timocom ihn mitschickt: Stadt + PLZ) – einmal nachschlagen, sonst nur Koordinaten
   async function wegOrt(a, i, p) {
     a.wegOrte = a.wegOrte || {};
-    if (a.wegOrte[i]) return a.wegOrte[i];
+    const stelle = p.lat.toFixed(2) + ',' + p.lon.toFixed(2); // 13.7: Punkte können sich verschieben – Ortsname gilt nur für genau diese Stelle
+    if (a.wegOrte[i] && a.wegOrte[i].stelle === stelle) return a.wegOrte[i];
     let ort = { city: '', zip: '' };
     try {
       const r = await origFetch('https://photon.komoot.io/reverse?lon=' + p.lon.toFixed(5) + '&lat=' + p.lat.toFixed(5) + '&lang=de', AbortSignal.timeout ? { signal: AbortSignal.timeout(10000) } : {});
       if (r.ok) { const j = await r.json(); const pr = (((j.features || [])[0]) || {}).properties || {}; if (pr.countrycode === 'DE') ort = { city: String(pr.city || pr.name || '').slice(0, 60), zip: String(pr.postcode || '').slice(0, 5) }; }
     } catch (e) { /* dann ohne Ortsnamen */ }
+    ort.stelle = stelle;
     a.wegOrte[i] = ort;
     return ort;
   }
@@ -2964,7 +2977,8 @@
       const id = o.publicOfferId, preis = o.price ? o.price.amount : null, g = a.gesehen[id];
       if (g && g.f && g.p === preis) continue;
       const L = koord((o.loadingplaces || [])[0]);
-      const passt = preis && L && aufDerStrecke(L, U, Z) && kmLuft(L, U) > kreis && richtungHeim(o, kmLuft(L, Z), Z);
+      // 13.7: auch ohne Preis (dann mit Mindestpreis für den Umweg, 🔵 Preis abklären)
+      const passt = L && aufDerStrecke(L, U, Z) && kmLuft(L, U) > kreis && richtungHeim(o, kmLuft(L, Z), Z);
       if (!passt) { a.gesehen[id] = { p: preis, f: 1 }; continue; }
       a.wegOrte[i].anzahl++;
       if (state.aktiv[id]) { a.gesehen[id] = { p: preis, f: 1 }; continue; }
