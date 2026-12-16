@@ -505,6 +505,10 @@ body.karten-an .spalten, body.karten-an #liste { display: none; }
 .rw-kd small.ok { color: #1e8e4a; font-weight: 600; }
 .rw-kd small.warn { color: var(--accent); font-weight: 600; }
 .rueckweg-kasten .rw-kd { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; font-weight: 700; cursor: pointer; }
+/* 8.1: läuft schon eine Suche, ist das Formular für eine eigene Tour nur ein schmaler Knopf – oben stehen die Suchen mit ihrem Haken */
+.rw-eingabe.zu { padding: 0; background: none; box-shadow: none; }
+.rw-eingabe .rw-neu { width: 100%; border: 1px dashed color-mix(in srgb, #1f6fd1 45%, var(--line)); border-radius: 12px; padding: 10px 12px; font: 600 13.5px var(--font);
+  color: #1f6fd1; background: var(--surface); text-align: left; cursor: pointer; }
 .rw-eingabe .rw-kd-form { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; font-size: 13.5px; font-weight: 700; color: var(--fg); cursor: pointer; }
 .rw-eingabe .rw-kd-form small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
 .gruppe.rw-kopf { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--fg); background: color-mix(in srgb, #1f6fd1 9%, var(--surface)); }
@@ -800,7 +804,7 @@ function listeAus(liste, kanal) {
 
 <script>
 (function () {
-  const APP_VERSION = '8.0 (16.12.)';
+  const APP_VERSION = '8.1 (16.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -1628,12 +1632,21 @@ function listeAus(liste, kanal) {
     if (d.getHours() < 14) { d.setHours(17, 0, 0, 0); return d.getTime(); }
     d.setDate(d.getDate() + 1); d.setHours(12, 0, 0, 0); return d.getTime();
   }
-  let rwEingabeFertig = false;
+  let rwEingabeFertig = false, rwFormAuf = false;
+  // 8.1: Läuft schon eine Rücktour-Suche, ist das Formular zu (nur ein schmaler Knopf) – sonst hakt man leicht dort
+  // „Kostendeckend heim reicht“ an statt bei der laufenden Suche darunter (16.12.: Haken im Formular, beim PC kam nichts an)
+  function rwFormZustand() {
+    const box = $('rw-eingabe'), form = box && box.querySelector('form'), knopf = box && box.querySelector('.rw-neu');
+    if (!form || !knopf) return;
+    const zu = aktiveAuftraege().length > 0 && !rwFormAuf;
+    form.hidden = zu; knopf.hidden = !zu; box.classList.toggle('zu', zu);
+  }
   function rwEingabeZeigen() {
     const box = $('rw-eingabe');
     if (!box) return;
     box.hidden = reiter !== 'rueck';
-    if (box.hidden || rwEingabeFertig) return;
+    if (box.hidden) return;
+    if (rwEingabeFertig) { rwFormZustand(); return; }
     rwEingabeFertig = true;
     const ort = h('input', { type: 'text', id: 'rw-ort', autocomplete: 'off', placeholder: 'Stadt oder PLZ, z. B. Frankfurt' });
     const frei = h('input', { type: 'datetime-local', id: 'rw-frei', value: alsEingabeZeit(freiAbVorschlag()) });
@@ -1649,7 +1662,10 @@ function listeAus(liste, kanal) {
         h('div', null, h('label', { for: 'rw-ziel', text: 'Rücktour nach (PLZ)' }), ziel)),
       h('label', { class: 'rw-kd-form', for: 'rw-kd' }, kd, h('span', null, 'Kostendeckend heim reicht', h('small', { text: 'Hinfahrt gut bezahlt? Dann zählt eine Rücktour schon, wenn sie die Fahrt nach Hause bezahlt.' }))),
       los);
-    box.appendChild(form);
+    const neu = h('button', { type: 'button', class: 'rw-neu', onclick: () => { rwFormAuf = true; rwFormZustand(); try { ort.focus(); } catch (e) { /* egal */ } } },
+      '＋ Weitere Rücktour-Suche für eine eigene Tour');
+    box.appendChild(neu); box.appendChild(form);
+    rwFormZustand();
   }
   async function rwSucheStarten(ortEl, freiEl, zielEl, los, kdEl) {
     const ortText = ortEl.value.trim(), zielText = zielEl.value.trim();
@@ -1677,7 +1693,7 @@ function listeAus(liste, kanal) {
       auftraege[id] = { id: id, tour: d.tour, ort: o.name, lat: o.lat, lon: o.lon, ende: ende, seit: Date.now(), ok: 0, aus: 0, grundAus: '', manuell: true,
         zielName: zielName, zielLat: z ? z.lat : null, zielLon: z ? z.lon : null, heimKm: kmLuft(o, z || HEIM), kd: kdAn, kdOk: null };
       auftraegeMerken();
-      ortEl.value = ''; if (kdEl) kdEl.checked = false;
+      ortEl.value = ''; if (kdEl) kdEl.checked = false; rwFormAuf = false;
       zeigeReiter(); zeigeListe();
       hinweis('Der PC sucht jetzt Rücktouren ab ' + o.name + ' ' + sucheArt(auftraege[id]) + ' (frei ab ' + wannKurz(ende) + '). Treffer erscheinen hier und kommen mit 🔙.', 7000);
     } catch (e) {
