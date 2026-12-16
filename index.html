@@ -818,7 +818,7 @@ function listeAus(liste, kanal) {
 
 <script>
 (function () {
-  const APP_VERSION = '8.3 (16.12.)';
+  const APP_VERSION = '8.4 (16.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -1511,11 +1511,30 @@ function listeAus(liste, kanal) {
       else if (alt && d.typ === 'ok' && t >= ab) { alt.ok = alt.ok || t; if (d.aus && !alt.aus) { alt.aus = t; alt.grundAus = String(d.aus); } if (d.kd != null) alt.kdOk = !!Number(d.kd); if (d.frei != null) alt.freiOk = Number(d.frei); }
     });
   }
+  // 8.4: ein zweiter Versuch nach 2,5 s (kurz kein Netz) und der genaue Grund, falls es nicht klappt
   async function auftragSenden(d) {
     const kanal = lies('kanal', ''), token = lies('token', '');
     if (!kanal) throw new Error('kein Kanal');
-    const r = await fetch('https://ntfy.sh/' + encodeURIComponent(kanal + '-auftrag'), { method: 'POST', body: JSON.stringify(d), headers: token ? { Authorization: 'Bearer ' + token } : {} });
-    if (!r.ok) throw new Error('ntfy ' + r.status);
+    let fehler = null;
+    for (let v = 0; v < 2; v++) {
+      try {
+        const r = await fetch('https://ntfy.sh/' + encodeURIComponent(kanal + '-auftrag'), { method: 'POST', body: JSON.stringify(d), headers: token ? { Authorization: 'Bearer ' + token } : {} });
+        if (r.ok) return;
+        let txt = ''; try { const j = await r.json(); txt = (j && j.error) || ''; } catch (e) { /* egal */ }
+        fehler = new Error('ntfy ' + r.status + (txt ? ' – ' + txt : ''));
+        fehler.status = r.status;
+        if (r.status !== 429 && r.status < 500) break; // Zugang abgelehnt o. Ä.: nochmal hilft nicht
+      } catch (e) { fehler = e; }
+      if (v === 0) await new Promise((ok) => setTimeout(ok, 2500));
+    }
+    throw fehler || new Error('unbekannt');
+  }
+  function sendeGrund(e) {
+    const st = e && e.status;
+    if (st === 429) return 'Der Mitteilungsdienst (ntfy) meldet „zu viele Anfragen“ (' + String(e.message).slice(0, 120) + ').';
+    if (st === 401 || st === 403) return 'Der Mitteilungsdienst lehnt den Zugang ab – bitte unter ⚙ den Token prüfen.';
+    if (st) return 'Der Mitteilungsdienst antwortet mit Fehler ' + String(e.message).slice(0, 120) + '.';
+    return 'Das Handy erreicht den Mitteilungsdienst gerade nicht (Internet?).';
   }
   const wannKurz = (ms) => {
     const d = new Date(ms), h0 = new Date(); h0.setHours(0, 0, 0, 0);
@@ -1554,7 +1573,7 @@ function listeAus(liste, kanal) {
       auftraegeMerken();
       zeigeListe(); if (offen && offen.id === a.id) oeffne(a);
     } catch (err) {
-      hinweis('Konnte den PC nicht erreichen (keine Verbindung?). Bitte nochmal versuchen.');
+      hinweis('Konnte nicht an den PC schicken. ' + sendeGrund(err) + ' Bitte nochmal versuchen.', 9000);
     } finally { rwSendet = false; }
   }
   // Bis 6.9 wurden Ziele bis 100 km (z. B. Hamm) als „nah“ abgehakt, ohne Suche. Ab 7.0 holt die App das nach –
@@ -1715,7 +1734,7 @@ function listeAus(liste, kanal) {
       zeigeReiter(); zeigeListe();
       hinweis('Der PC sucht jetzt Rücktouren ab ' + o.name + ' ' + sucheArt(auftraege[id]) + ' (frei ab ' + wannKurz(ende) + '). Treffer erscheinen hier und kommen mit 🔙.', 7000);
     } catch (e) {
-      hinweis('Konnte die Suche nicht an den PC schicken – hat das Handy Internet? Bitte nochmal versuchen.', 6000);
+      hinweis('Konnte die Suche nicht an den PC schicken. ' + sendeGrund(e) + ' Bitte nochmal versuchen.', 9000);
     } finally { los.disabled = false; los.textContent = '🔍 Rücktour-Suche starten'; }
   }
   // ---------- 8.0: „Kostendeckend heim reicht“ (Wunsch vom 16.12.) ----------
@@ -1735,7 +1754,7 @@ function listeAus(liste, kanal) {
     const an = !x.kd;
     if (el) el.disabled = true;
     try { await auftragSenden({ typ: 'kd', id: id, an: an ? 1 : 0 }); }
-    catch (e) { hinweis('Konnte den PC nicht erreichen – bitte nochmal versuchen.'); if (el) { el.checked = !!x.kd; el.disabled = false; } return; }
+    catch (e) { hinweis('Konnte nicht an den PC schicken. ' + sendeGrund(e) + ' Bitte nochmal versuchen.', 9000); if (el) { el.checked = !!x.kd; el.disabled = false; } return; }
     x.kd = an; x.kdOk = null; auftraegeMerken();
     zeigeListe(); if (offen) { const a = angebote.find((b) => b.id === offen.id); if (a) oeffne(a); }
     hinweis(an ? 'Rücktouren ab ' + x.ort + ' zählen jetzt schon, wenn sie die Fahrt bis ' + (x.zielName || HEIM_NAME) + ' bezahlen (alle km + nur zusätzliche Tage).' +
@@ -1754,7 +1773,7 @@ function listeAus(liste, kanal) {
     if (!x || !isFinite(ms)) return;
     if (el) el.disabled = true;
     try { await auftragSenden({ typ: 'frei', id: id, ende: Math.round(ms) }); }
-    catch (e) { hinweis('Konnte den PC nicht erreichen – bitte nochmal versuchen.'); if (el) el.disabled = false; return; }
+    catch (e) { hinweis('Konnte nicht an den PC schicken. ' + sendeGrund(e) + ' Bitte nochmal versuchen.', 9000); if (el) el.disabled = false; return; }
     x.ende = Math.round(ms); x.freiOk = null; x.freiGesendet = Date.now(); auftraegeMerken();
     zeigeListe(); if (offen) { const a = angebote.find((b) => b.id === offen.id); if (a) oeffne(a); }
     hinweis('Rücktouren ab ' + x.ort + ': der LKW ist frei ab ' + (ms <= Date.now() + 60000 ? 'sofort' : wannKurz(ms)) + '.' + (pcKannFrei() ? ' Der PC sucht gleich neu.' : ' Dafür am PC den Fracht-Wächter 13.7 installieren.'), 6000);
@@ -1778,7 +1797,7 @@ function listeAus(liste, kanal) {
   async function rueckwegBeenden(id) {
     const x = auftraege[id];
     if (!x || !confirm('Anschluss-Suche ab ' + x.ort + ' beenden?')) return;
-    try { await auftragSenden({ typ: 'aus', id: id }); } catch (e) { hinweis('Konnte den PC nicht erreichen – bitte nochmal versuchen.'); return; }
+    try { await auftragSenden({ typ: 'aus', id: id }); } catch (e) { hinweis('Konnte nicht an den PC schicken. ' + sendeGrund(e) + ' Bitte nochmal versuchen.', 9000); return; }
     x.aus = Date.now(); x.grundAus = 'beendet'; auftraegeMerken();
     zeigeListe(); if (offen) { const a = angebote.find((b) => b.id === offen.id); if (a) oeffne(a); }
   }
