@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      13.7
+// @version      13.8
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -175,10 +175,63 @@
   // Eigene Abfragen (Timocom-Details, LKW-Route, ntfy) mit Frist: eine hängende Verbindung darf nie die ganze Prüfung blockieren
   const FRIST_MS = 45 * 1000;
   function meinFetch(url, opt) {
-    if (!CONFIG.NTFY_KANAL && String(url).indexOf(CONFIG.NTFY_SERVER) === 0) return Promise.reject(new Error('Kein ntfy-Kanal eingetragen'));
-    const o = Object.assign({}, opt || {});
-    if (!o.signal && typeof AbortSignal !== 'undefined' && AbortSignal.timeout) o.signal = AbortSignal.timeout(FRIST_MS);
-    return origFetch(url, o);
+    const istNtfy = String(url).indexOf(CONFIG.NTFY_SERVER) === 0;
+    if (!CONFIG.NTFY_KANAL && istNtfy) return Promise.reject(new Error('Kein ntfy-Kanal eingetragen'));
+    const los = () => {
+      const o = Object.assign({}, opt || {});
+      if (!o.signal && typeof AbortSignal !== 'undefined' && AbortSignal.timeout) o.signal = AbortSignal.timeout(FRIST_MS);
+      return origFetch(url, o);
+    };
+    if (!istNtfy) return los();
+    // 🧯 13.8: Bremse für ntfy – erst die Erlaubnis, dann die Anfrage; antwortet ntfy „zu viele Anfragen“ (429), ruht alles 90 s
+    return ntfyBremse(ntfyNebensache(url, opt)).then(los).then((r) => { if (r && r.status === 429) ntfyPause429(); return r; });
+  }
+  // 🧯 13.8 (16.12.): ntfy.sh sperrt eine Internetverbindung für 1–4 Std., wenn von ihr zu viele Anfragen kommen – am 16.12.
+  // ab ca. 18:25 waren PC und Handy gesperrt (nach Neustart von 3 Timocom-Tabs auf einmal und mehrfachem Neuladen der App).
+  // Darum für alle Timocom-Tabs dieses PCs zusammen (Absprache über den Speicher des Browsers):
+  //   • Nebensachen (Löschen, Abfragen, „Warum“, Diagnose): mindestens 1,5 s Abstand und höchstens 16 je Minute (zählt alles mit).
+  //   • Touren, Sammellisten, Lebenszeichen und Warnungen gehen sofort raus – zählen aber mit, und über 30 je Minute warten auch sie.
+  //   • Antwortet ntfy mit 429 („zu viele Anfragen“): 90 s lang gar keine Anfrage – jede abgelehnte Anfrage verlängert sonst die Sperre.
+  var NTFY_NEBEN_PRO_MIN = 16, NTFY_ALLE_PRO_MIN = 30, NTFY_ABSTAND_MS = 1500, NTFY_PAUSE_429_MS = 90 * 1000;
+  function ntfyNebensache(url, opt) {
+    const u = String(url), m = String((opt && opt.method) || 'GET').toUpperCase();
+    if (/\/delete(\?|$)/.test(u)) return true;                       // Löschen
+    if (m === 'GET') return !/-app\/json/.test(u);                     // Abfragen (Abgleich, Aufträge, Konto) – „App offen?“ vor dem Melden nicht bremsen
+    return /-(warum|diag)(\?|$|\/)/.test(u);                         // „Warum“ und Diagnose
+  }
+  function ntfyBremseLesen() {
+    try { const x = JSON.parse(localStorage.getItem('mzw_ntfyBremse') || '{}') || {}; return { t: Array.isArray(x.t) ? x.t.filter((v) => typeof v === 'number') : [], n: Array.isArray(x.n) ? x.n.filter((v) => typeof v === 'number') : [], pause: Number(x.pause) || 0 }; }
+    catch (e) { return { t: [], n: [], pause: 0 }; }
+  }
+  function ntfyBremseSchreiben(b) { try { localStorage.setItem('mzw_ntfyBremse', JSON.stringify(b)); } catch (e) { /* egal */ } }
+  function ntfyPause429() {
+    const b = ntfyBremseLesen(); b.pause = Math.max(b.pause, Date.now() + NTFY_PAUSE_429_MS); ntfyBremseSchreiben(b);
+    try { state.ntfyGebremst = (state.ntfyGebremst || 0) + 1; } catch (e) { /* egal */ }
+  }
+  // wie lange noch warten (0 = jetzt darf es raus); trägt die Anfrage gleich ein, wenn sie raus darf
+  function ntfyWarteZeit(neben) {
+    const jetzt = Date.now(), b = ntfyBremseLesen();
+    b.t = b.t.filter((x) => jetzt - x < 60000 && x <= jetzt + 1000).sort((x, y) => x - y);
+    b.n = b.n.filter((x) => jetzt - x < 60000 && x <= jetzt + 1000).sort((x, y) => x - y);
+    let w = 0;
+    if (b.pause > jetzt) w = b.pause - jetzt;
+    else if (b.t.length >= NTFY_ALLE_PRO_MIN) w = b.t[b.t.length - NTFY_ALLE_PRO_MIN] + 60000 - jetzt;
+    else if (neben) {
+      if (b.n.length && jetzt - b.n[b.n.length - 1] < NTFY_ABSTAND_MS) w = NTFY_ABSTAND_MS - (jetzt - b.n[b.n.length - 1]);
+      else if (b.t.length >= NTFY_NEBEN_PRO_MIN) w = b.t[b.t.length - NTFY_NEBEN_PRO_MIN] + 60000 - jetzt;
+    }
+    if (w <= 0) { b.t.push(jetzt); if (neben) b.n.push(jetzt); ntfyBremseSchreiben(b); return 0; }
+    return w;
+  }
+  async function ntfyBremse(neben) {
+    const start = Date.now();
+    for (;;) {
+      const w = ntfyWarteZeit(neben);
+      if (w <= 0) return;
+      if (Date.now() - start > 15 * MIN) return; // nie ewig hängen (z. B. kaputter Speicher)
+      try { state.ntfyWartet = Date.now(); } catch (e) { /* egal */ }
+      await new Promise((ok) => setTimeout(ok, Math.min(w, 60000) + 50 + Math.floor(Math.random() * 250)));
+    }
   }
 
   // ntfy-Abo: mit Token zählen die Meldungen auf dein Konto (2.500 am Tag) statt auf die Internetadresse (ca. 250)
@@ -234,7 +287,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '13.7';
+  const WAECHTER_VERSION = '13.8';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
