@@ -496,6 +496,17 @@ body.karten-an .spalten, body.karten-an #liste { display: none; }
 .rw-eingabe .rw-zeile { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .rw-eingabe button.rw-start { width: 100%; margin-top: 12px; border: 0; border-radius: 12px; padding: 12px; font: 700 15px var(--font); color: #fff; background: #1f6fd1; cursor: pointer; }
 .rw-eingabe button.rw-start[disabled] { opacity: .6; }
+/* 8.0: Haken „Kostendeckend heim reicht“ je Rücktour-Suche */
+.gruppe.rw-kd { display: flex; align-items: flex-start; gap: 10px; text-transform: none; letter-spacing: 0; font-size: 13.5px; font-weight: 700; color: var(--fg);
+  background: color-mix(in srgb, #1f6fd1 7%, var(--surface)); cursor: pointer; margin-top: -2px; }
+.rw-kd input, .rw-kd-form input { width: 20px; height: 20px; flex: none; margin: 1px 0 0; accent-color: #1f6fd1; }
+.rw-kd > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rw-kd small { color: var(--muted); font-size: 12px; font-weight: 500; line-height: 1.35; }
+.rw-kd small.ok { color: #1e8e4a; font-weight: 600; }
+.rw-kd small.warn { color: var(--accent); font-weight: 600; }
+.rueckweg-kasten .rw-kd { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; font-weight: 700; cursor: pointer; }
+.rw-eingabe .rw-kd-form { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; font-size: 13.5px; font-weight: 700; color: var(--fg); cursor: pointer; }
+.rw-eingabe .rw-kd-form small { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
 .gruppe.rw-kopf { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--fg); background: color-mix(in srgb, #1f6fd1 9%, var(--surface)); }
 .trend.rueckweg { background: #1f6fd1; color: #fff; }
 .trend.angenommen { background: #1e8e4a; color: #fff; }
@@ -789,7 +800,7 @@ function listeAus(liste, kanal) {
 
 <script>
 (function () {
-  const APP_VERSION = '7.9 (8.12.)';
+  const APP_VERSION = '8.0 (16.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -1335,10 +1346,13 @@ function listeAus(liste, kanal) {
     else if (live) { const z = pcZustand(); if (z.dienst && (z.art === 'aus' || z.art === 'warn')) box.appendChild(h('div', { class: 'pc-warnung' + (z.art === 'warn' ? ' warn' : ''), role: 'status', text: '⚠️ ' + z.lang })); }
     if (live) aktiveAuftraege().forEach((x) => {
       const n = gefundenFuer(x.id), st = rwStatus(x);
-      const txt = '🔙 Rücktouren ab ' + x.ort + (x.manuell && x.zielName ? ' → ' + x.zielName : '') + ' · ' + (n ? n + ' gefunden' : 'noch nichts gefunden') + ' · ' + (x.ok ? '✓ PC sucht' : st.warn ? '⚠️ PC antwortet nicht' : '… wird geschickt');
+      const sieht = reiter === 'rueck' && !n ? rwSieht(x) : '';
+      const txt = '🔙 Rücktouren ab ' + x.ort + (x.manuell && x.zielName ? ' → ' + x.zielName : '') + ' · ' + (n ? n + ' gefunden' : 'noch nichts gefunden') + ' · ' + (x.ok ? '✓ PC sucht' : st.warn ? '⚠️ PC antwortet nicht' : '… wird geschickt') +
+        (sieht ? ' · ' + sieht : '') + (reiter !== 'rueck' && x.kd ? ' · 💶 kostendeckend heim' : '');
       box.appendChild(h('div', { class: 'gruppe rw-leiste' },
         reiter === 'rueck' ? h('span', { text: txt }) : h('button', { type: 'button', class: 'rw-zeigen', onclick: zeigeRueckReiter }, txt + ' · ', h('u', { text: 'anzeigen ›' })),
         h('button', { type: 'button', class: 'allegesehen', onclick: () => rueckwegBeenden(x.id) }, 'Beenden')));
+      if (reiter === 'rueck') box.appendChild(kdHaken(x, 'gruppe rw-kd')); // 8.0
     });
     if (live && new Date().getHours() >= 18 && lies('rbGesehen', '') !== tagKey() && Object.keys(tagLesen()).length) {
       box.appendChild(h('div', { class: 'gruppe rb-hinweis' },
@@ -1470,9 +1484,10 @@ function listeAus(liste, kanal) {
       if (d.typ === 'an') {
         if (alt && !alt.seitServer && Math.abs((alt.seit || 0) - t) < 6e5) { alt.seitServer = t; return; } // die eigene Meldung von hier
         if (alt && t <= ab) return;
-        auftraege[d.id] = { id: d.id, tour: String(d.tour || ''), ort: String(d.ort || ''), lat: Number(d.lat), lon: Number(d.lon), ende: Number(d.ende) || t, seit: t, seitServer: t, ok: 0, aus: 0, grundAus: '' };
+        auftraege[d.id] = { id: d.id, tour: String(d.tour || ''), ort: String(d.ort || ''), lat: Number(d.lat), lon: Number(d.lon), ende: Number(d.ende) || t, seit: t, seitServer: t, ok: 0, aus: 0, grundAus: '', kd: !!d.kd };
       } else if (alt && d.typ === 'aus' && t >= ab && !alt.aus) { alt.aus = t; alt.grundAus = 'beendet'; }
-      else if (alt && d.typ === 'ok' && t >= ab) { alt.ok = alt.ok || t; if (d.aus && !alt.aus) { alt.aus = t; alt.grundAus = String(d.aus); } }
+      else if (alt && d.typ === 'kd' && t >= ab) { alt.kd = !!Number(d.an); } // 8.0: Haken „kostendeckend heim“ (auch von einem anderen Handy)
+      else if (alt && d.typ === 'ok' && t >= ab) { alt.ok = alt.ok || t; if (d.aus && !alt.aus) { alt.aus = t; alt.grundAus = String(d.aus); } if (d.kd != null) alt.kdOk = !!Number(d.kd); }
     });
   }
   async function auftragSenden(d) {
@@ -1624,17 +1639,19 @@ function listeAus(liste, kanal) {
     const frei = h('input', { type: 'datetime-local', id: 'rw-frei', value: alsEingabeZeit(freiAbVorschlag()) });
     const ziel = h('input', { type: 'text', id: 'rw-ziel', inputmode: 'numeric', autocomplete: 'off', placeholder: 'leer = Duisburg' });
     const los = h('button', { type: 'submit', class: 'rw-start' }, '🔍 Rücktour-Suche starten');
-    const form = h('form', { onsubmit: (e) => { e.preventDefault(); rwSucheStarten(ort, frei, ziel, los); } },
+    const kd = h('input', { type: 'checkbox', id: 'rw-kd' }); // 8.0
+    const form = h('form', { onsubmit: (e) => { e.preventDefault(); rwSucheStarten(ort, frei, ziel, los, kd); } },
       h('h3', { text: '🔙 Rücktour für eine eigene Tour suchen' }),
       h('p', { text: 'Tour selbst in Timocom gefunden? Abladeort eingeben – der PC sucht dann ab dort, wie nach „Angenommen“.' }),
       h('label', { for: 'rw-ort', text: 'Abladeort (Stadt oder PLZ)' }), ort,
       h('div', { class: 'rw-zeile' },
         h('div', null, h('label', { for: 'rw-frei', text: 'Frei ab' }), frei),
         h('div', null, h('label', { for: 'rw-ziel', text: 'Rücktour nach (PLZ)' }), ziel)),
+      h('label', { class: 'rw-kd-form', for: 'rw-kd' }, kd, h('span', null, 'Kostendeckend heim reicht', h('small', { text: 'Hinfahrt gut bezahlt? Dann zählt eine Rücktour schon, wenn sie die Fahrt nach Hause bezahlt.' }))),
       los);
     box.appendChild(form);
   }
-  async function rwSucheStarten(ortEl, freiEl, zielEl, los) {
+  async function rwSucheStarten(ortEl, freiEl, zielEl, los, kdEl) {
     const ortText = ortEl.value.trim(), zielText = zielEl.value.trim();
     if (!ortText) { hinweis('Bitte den Abladeort eingeben (Stadt oder PLZ).'); ortEl.focus(); return; }
     if (!lies('kanal', '')) { hinweis('Erst in den Einstellungen deinen Kanal eintragen.'); return; }
@@ -1654,17 +1671,53 @@ function listeAus(liste, kanal) {
       const zielName = z ? (z.plz ? 'PLZ ' + z.plz + ' (' + z.name + ')' : z.name) : '';
       const d = { typ: 'an', id: id, tour: 'Eigene Tour nach ' + o.name, ort: o.name, plz: o.plz || '', lat: Number(o.lat.toFixed(4)), lon: Number(o.lon.toFixed(4)), ende: ende, manuell: true };
       if (z) Object.assign(d, { zielLat: Number(z.lat.toFixed(4)), zielLon: Number(z.lon.toFixed(4)), zielName: zielName });
+      const kdAn = !!(kdEl && kdEl.checked); if (kdAn) d.kd = 1; // 8.0
       los.textContent = '… schicke an den PC';
       await auftragSenden(d);
       auftraege[id] = { id: id, tour: d.tour, ort: o.name, lat: o.lat, lon: o.lon, ende: ende, seit: Date.now(), ok: 0, aus: 0, grundAus: '', manuell: true,
-        zielName: zielName, zielLat: z ? z.lat : null, zielLon: z ? z.lon : null, heimKm: kmLuft(o, z || HEIM) };
+        zielName: zielName, zielLat: z ? z.lat : null, zielLon: z ? z.lon : null, heimKm: kmLuft(o, z || HEIM), kd: kdAn, kdOk: null };
       auftraegeMerken();
-      ortEl.value = '';
+      ortEl.value = ''; if (kdEl) kdEl.checked = false;
       zeigeReiter(); zeigeListe();
       hinweis('Der PC sucht jetzt Rücktouren ab ' + o.name + ' ' + sucheArt(auftraege[id]) + ' (frei ab ' + wannKurz(ende) + '). Treffer erscheinen hier und kommen mit 🔙.', 7000);
     } catch (e) {
       hinweis('Konnte die Suche nicht an den PC schicken – hat das Handy Internet? Bitte nochmal versuchen.', 6000);
     } finally { los.disabled = false; los.textContent = '🔍 Rücktour-Suche starten'; }
+  }
+  // ---------- 8.0: „Kostendeckend heim reicht“ (Wunsch vom 16.12.) ----------
+  // Ist die Hinfahrt gut bezahlt, reicht es, wenn die Rücktour die Fahrt nach Hause bezahlt: Der Wächter (ab 13.6) rechnet dann
+  // alle km bis nach Hause (Anfahrt + Tour + leer heim) und nur zusätzliche Tage – den Tag am Abladeort zahlt schon die Hinfahrt.
+  const pcKannKd = () => !(pcStand && Number(pcStand.v) && Number(pcStand.v) < 13.6);
+  function kdStatus(x) {
+    const ziel = x.zielName || HEIM_NAME;
+    if (!x.kd) return { text: 'Hinfahrt gut bezahlt? Dann zählt eine Rücktour schon, wenn sie die Fahrt bis ' + ziel + ' bezahlt.', art: '' };
+    if (!pcKannKd()) return { text: '⚠️ Am PC erst den Fracht-Wächter 13.6 installieren (grüner Knopf im Wächter-Kasten) – bis dahin rechnet er wie bisher.', art: 'warn' };
+    if (x.kdOk === true) return { text: '✓ PC rechnet so: alle km bis ' + ziel + ' + nur zusätzliche Tage – den Tag in ' + x.ort + ' zahlt deine Tour.', art: 'ok' };
+    return { text: '… wird an den PC geschickt', art: '' };
+  }
+  async function kdUmschalten(id, el) {
+    const x = auftraege[id];
+    if (!x) return;
+    const an = !x.kd;
+    if (el) el.disabled = true;
+    try { await auftragSenden({ typ: 'kd', id: id, an: an ? 1 : 0 }); }
+    catch (e) { hinweis('Konnte den PC nicht erreichen – bitte nochmal versuchen.'); if (el) { el.checked = !!x.kd; el.disabled = false; } return; }
+    x.kd = an; x.kdOk = null; auftraegeMerken();
+    zeigeListe(); if (offen) { const a = angebote.find((b) => b.id === offen.id); if (a) oeffne(a); }
+    hinweis(an ? 'Rücktouren ab ' + x.ort + ' zählen jetzt schon, wenn sie die Fahrt bis ' + (x.zielName || HEIM_NAME) + ' bezahlen (alle km + nur zusätzliche Tage).' +
+      (pcKannKd() ? ' Der PC rechnet die Angebote gleich neu.' : ' Dafür am PC den Fracht-Wächter 13.6 installieren.') : 'Rücktouren ab ' + x.ort + ' werden wieder normal gerechnet.', 7000);
+  }
+  function kdHaken(x, klasse) {
+    const st = kdStatus(x);
+    const box = h('input', { type: 'checkbox', checked: x.kd ? 'checked' : null, 'aria-label': 'Kostendeckend heim reicht' });
+    box.addEventListener('change', () => kdUmschalten(x.id, box));
+    return h('label', { class: klasse }, box, h('span', null, 'Kostendeckend heim reicht', h('small', { class: st.art, text: st.text })));
+  }
+  // Was der PC gerade ab dem Abladeort sieht (aus seinem Lebenszeichen, ab Wächter 13.6)
+  function rwSieht(x) {
+    const e = pcStand && Array.isArray(pcStand.rw) ? pcStand.rw.find((r) => Array.isArray(r) && r[0] === x.id) : null;
+    if (!e || !e[2]) return '';
+    return 'PC sieht ' + e[3] + (e[3] === 1 ? ' Angebot' : ' Angebote') + ' ab ' + x.ort + (heimKmVon(x) <= HEIM_KM ? '' : ', ' + e[4] + ' Richtung ' + (x.zielName || HEIM_NAME));
   }
   async function rueckwegBeenden(id) {
     const x = auftraege[id];
@@ -1681,7 +1734,8 @@ function listeAus(liste, kanal) {
       return h('div', { class: 'rueckweg-kasten' },
         h('div', null, h('b', { text: '🔙 Anschluss-Suche läuft' }),
           h('span', { text: 'ab ' + x.ort + ' ' + sucheArt(x) + ' · frei ab ' + wannKurz(x.ende) + (n ? ' · ' + n + (n === 1 ? ' Tour' : ' Touren') + ' gefunden' : '') }),
-          h('span', { class: 'rw-status' + (st.warn ? ' warn' : ''), text: st.text })),
+          h('span', { class: 'rw-status' + (st.warn ? ' warn' : ''), text: st.text }),
+          kdHaken(x, 'rw-kd')),
         h('button', { type: 'button', class: 'rw-aus', onclick: () => rueckwegBeenden(x.id), text: 'Beenden' }));
     }
     if (x && x.grundAus === 'nah') return h('div', { class: 'rueckweg-kasten fertig', text: '✅ Angenommen – ' + (heimKmVon(x) < 25 ? 'zurück nach Hause' : x.ort + ' liegt nah an ' + HEIM_NAME) + ', die nächste Tour findet deine normale Suche' });

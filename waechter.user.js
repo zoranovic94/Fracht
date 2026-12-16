@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      13.5
+// @version      13.6
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -234,7 +234,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '13.5';
+  const WAECHTER_VERSION = '13.6';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -1226,8 +1226,9 @@
       // Gleiche Ladung zweimal eingestellt (z. B. von zwei Disponenten derselben Firma): nur einmal melden
       const dop = doppeltGemeldet(n.o);
       if (dop) { notiere(n, '– doppelt eingestellt (gleiche Firma, Strecke, Ladung und Preis), schon gemeldet'); alsGemeldet(n.o); (dop.doppelt = dop.doppelt || []).push(n.o.publicOfferId); continue; }
-      const b = bewerte(n.o, pos, start);
+      const b = bewerte(n.o, pos, start, kdZiel(n));
       n.b = b;
+      kdAnwenden(n, start); // 13.6: Rückfahrt „kostendeckend heim reicht“
       if (!b.machbar) { notiere(n, '✗ ' + b.grund); continue; }
       n.stamm = istStamm(n.o);
       if (n.nurGut && !n.stamm) { // Anschluss in andere Richtung als die Heimat: nur 🟢/🥇
@@ -1697,7 +1698,9 @@
 
     // Leer zurück zum heutigen Standort des LKW (RIO-Position, sonst Startort der Suche) – für 🔁
     const letzterOrt = koord(plaetze[plaetze.length - 1]);
-    erg.rueckKm = routen && routen.rueck != null ? routen.rueck : (pos && letzterOrt ? kmLuft(letzterOrt, pos) * einst.umwegFaktor : 0);
+    // 13.6: „kostendeckend heim“ – dann geht die Rückfahrt bis nach Hause (bzw. zum Rücktour-Ziel), nicht zurück zum Startort
+    const rueckZiel = (routen && routen.heim) || pos;
+    erg.rueckKm = routen && routen.rueck != null ? routen.rueck : (rueckZiel && letzterOrt ? kmLuft(letzterOrt, rueckZiel) * einst.umwegFaktor : 0);
     erg.zielHeimKm = letzterOrt ? kmLuft(letzterOrt, heimPos()) : null; // Luftlinie vom Ziel bis zur Heimat (Duisburg)
     const einsatzVorRueck = einsatz, schichtenVorRueck = schichten;
     fahre(erg.rueckKm);
@@ -1811,6 +1814,30 @@
     return km;
   }
   // Angebot mit echten LKW-Routen für Anfahrt (und ggf. Heimweg) neu bewerten
+  // ------------------- 💶 13.6: Rückfahrt „kostendeckend heim reicht“ -------------------
+  // Wunsch vom 16.12.: Ist die Hinfahrt gut bezahlt (z. B. 1.100 € nach Emden), reicht es für die Rückfahrt, wenn sie ihre Kosten
+  // trägt. Mit dem Haken in der Fracht-App (je Rücktour-Suche) rechnet der Wächter Rücktouren Richtung Heimat so:
+  //   Kosten = alle km bis nach Hause (Anfahrt zur Ladestelle + Tour + leer von der Entladestelle heim) × €/km
+  //          + Tagessatz nur für zusätzliche Tage – der Tag, an dem der LKW frei wird, ist durch die Hinfahrt bezahlt.
+  // Deckung = Preis ÷ diese Kosten. Gemeldet wird wie sonst ab 100 % (mit Puffer 95 %), Farben wie sonst.
+  // Touren in andere Richtungen (nur 🟢/🥇) rechnen weiter normal.
+  const kdAn = (n) => !!(n && n.rueckZu && n.rueckZu.kd && !n.nurGut);
+  function kdZiel(n) { return kdAn(n) ? { heim: zielPunkt(n.rueckZu) } : null; }
+  const tagNr = (ms) => { const d = new Date(ms); return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / (24 * STD)); };
+  function kdAnwenden(n, start) {
+    const b = n && n.b;
+    if (!kdAn(n) || !b || !b.machbar) return;
+    // Zusatztage: Kalendertage nach dem Tag, an dem der LKW frei ist, bis zur Ankunft zu Hause (Ankunft vor 6 Uhr zählt zum Vortag)
+    const frei = Math.max(Date.now(), Number(start) || 0);
+    const daheim = b.zurueck || b.ende || frei;
+    const tage = Math.max(0, tagNr(daheim - 6 * STD) - tagNr(frei));
+    const km = (b.leerKm || 0) + (b.lastKm || 0) + (b.rueckKm || 0);
+    const kosten = km * einst.kostenProKm + tage * einst.fixkostenProTag;
+    Object.assign(b, { kd: true, kdTage: tage, mitRueck: true, heimEingerechnet: true, einfach: null, deckungOhneHeim: null, leerHeimDeckung: null,
+      deckungHeim: null, kostenHeim: null, tagestour: false, folgetour: false, tage: tage, kosten: kosten,
+      deckung: b.preis ? b.preis / Math.max(1, kosten) * 100 : null });
+    b.mindestpreis = kosten * minDeckungFuer(b.kategorie) / 100;
+  }
   async function mitLkwRoute(n, posAlle, start) {
     if (!einst.lkwRouting || !posAlle || !n.b) return;
     const pl = n.o.loadingplaces || [];
@@ -1818,10 +1845,11 @@
     const pos = naechsterStart(posAlle, erster);
     try {
       const leer = erster ? await lkwKm(pos, erster) : null;
-      const rueck = (n.b.mitRueck || n.b.tagestour || n.b.kategorie === 'rund') && letzter ? await lkwKm(letzter, pos) : null;
+      const kz = kdZiel(n); // 13.6: kostendeckend heim – Rückfahrt bis nach Hause
+      const rueck = (n.b.mitRueck || n.b.tagestour || n.b.kategorie === 'rund') && letzter ? await lkwKm(letzter, kz ? kz.heim : pos) : null;
       if (leer == null && rueck == null) return;
-      const b2 = bewerte(n.o, pos, start, { leer: leer, rueck: rueck });
-      if (b2.machbar) n.b = b2;
+      const b2 = bewerte(n.o, pos, start, Object.assign({ leer: leer, rueck: rueck }, kz || {}));
+      if (b2.machbar) { n.b = b2; kdAnwenden(n, start); }
     } catch (e) { /* dann bleibt die Schätzung */ }
   }
   // Weg zur Folgeladung ebenfalls als LKW-Route
@@ -1866,7 +1894,7 @@
   }
   // Erlös je gefahrenem km (Anfahrt + Tour, bei 🔁 auch Rückfahrt)
   const euroProKm = (b) => b.preis / Math.max(1, b.leerKm + b.lastKm + (b.mitRueck ? b.rueckKm : 0));
-  const zuWenigProKm = (b) => !!b.preis && euroProKm(b) < (einst.minEuroKm || 0);
+  const zuWenigProKm = (b) => !!b.preis && !b.kd && euroProKm(b) < (einst.minEuroKm || 0); // 13.6: „kostendeckend heim“ rechnet schon je km
   const ohnePreisErlaubt = (o, b) => einst.ohnePreisMelden &&
     ((b.kategorie === 'heute' && einst.heuteOhnePreisAlle) || (o.freightLengthInMeters || 0) >= einst.ohnePreisAbLdm);
 
@@ -2453,6 +2481,8 @@
       if (fa && fa === FARBEN.gruen) return 4;
       // leiser Ton (ntfy-Stufe „Standard“): ☀️ heute La-Lie ohne Preis und 🌅 morgen La-Lie (gelb / ohne Preis)
       if (istLaLie(n.b) || istMorgenLaLie(n.b)) return 3;
+      // 13.6: 🔙 Rücktour „kostendeckend heim“ in 🟡: leiser Ton – genau so eine wird ja gesucht
+      if (kdAn(n) && n.b && n.b.kd && fa === FARBEN.gelb) return 3;
     } catch (e) { /* dann still */ }
     return 2;
   }
@@ -2734,10 +2764,25 @@
       auftraegeAnwenden(ms);
     } catch (e) { /* nächstes Mal */ }
   }
+  // 13.6: Haken „kostendeckend heim reicht“ (typ 'kd'). Zählt immer die neueste Meldung je Suche – auch wenn ein älterer Wächter
+  // (13.5) sie schon als gelesen abgehakt hat, ohne sie zu kennen. Gibt true zurück, wenn es so eine Meldung war.
+  function kdMeldung(m) {
+    let d = null; try { d = JSON.parse(m.message); } catch (e) { return false; }
+    if (!d || d.typ !== 'kd' || typeof d.id !== 'string') return false;
+    const a = state.auftraege[d.id], t = (m.time || 0) * 1000;
+    if (!a || t <= (a.kdT || 0)) return true;
+    a.kdT = t;
+    const an = !!Number(d.an);
+    if (!!a.kd !== an) { a.kd = an; a.gesehen = {}; a.letzte = 0; a.wegLetzte = 0; } // schon gesehene Angebote neu rechnen
+    auftragMelden({ typ: 'ok', id: d.id, t: Date.now(), kd: an ? 1 : 0 });
+    return 'neu';
+  }
   function auftraegeAnwenden(ms) {
     const gelesen = new Set(auftragGelesen);
     let neu = false;
     for (const m of ms) {
+      const kd = kdMeldung(m);
+      if (kd) { if (kd === 'neu') neu = true; if (!gelesen.has(m.id)) { gelesen.add(m.id); auftragGelesen.push(m.id); } continue; }
       if (gelesen.has(m.id)) continue;
       gelesen.add(m.id); auftragGelesen.push(m.id); neu = true;
       let d = null; try { d = JSON.parse(m.message); } catch (e) { /* kein Auftrag */ }
@@ -2747,6 +2792,7 @@
         const a = state.auftraege[d.id] = {
           id: d.id, tour: String(d.tour || '').slice(0, 80), ort: String(d.ort || '').slice(0, 40), plz: String(d.plz || '').replace(/\D/g, '').slice(0, 5),
           lat: ziel.lat, lon: ziel.lon, ende: Number(d.ende) > 0 ? Number(d.ende) : (m.time || 0) * 1000, seit: (m.time || 0) * 1000, gesehen: {}, gefunden: 0,
+          kdT: (m.time || 0) * 1000, // 13.6: ältere „kostendeckend“-Meldungen gelten nicht für diese (neu gestartete) Suche
         };
         if (d.manuell) {
           a.manuell = true;
@@ -2754,10 +2800,11 @@
             a.zielLat = Number(d.zielLat); a.zielLon = Number(d.zielLon); a.zielName = String(d.zielName || '').slice(0, 40);
           }
         }
+        if (d.kd) a.kd = true; // 13.6: Rückfahrt „kostendeckend heim reicht“
         const heimKm = kmLuft(ziel, zielPunkt(a));
         a.nah = heimKm <= (Number(einst.heimRadius) || 0);
         if (!a.manuell && heimKm <= OHNE_SUCHE_KM) { a.aus = Date.now(); a.grundAus = 'Ziel nah an ' + heimName(); }
-        auftragMelden({ typ: 'ok', id: d.id, t: Date.now(), aus: a.aus ? a.grundAus : undefined });
+        auftragMelden({ typ: 'ok', id: d.id, t: Date.now(), aus: a.aus ? a.grundAus : undefined, kd: a.kd ? 1 : undefined });
       } else if (d.typ === 'aus' && state.auftraege[d.id] && !state.auftraege[d.id].aus) {
         state.auftraege[d.id].aus = (m.time || 0) * 1000 || Date.now(); state.auftraege[d.id].grundAus = 'in der App beendet';
       }
@@ -3503,7 +3550,7 @@
       state.zaehler[n.b.kategorie] = (state.zaehler[n.b.kategorie] || 0) + 1;
       // 🏆 = bisher beste Deckung heute in diesem Reiter
       let pokal = '';
-      if (n.b.deckung !== null) {
+      if (n.b.deckung !== null && !n.b.kd) { // 13.6: „kostendeckend heim“ rechnet anders – zählt nicht für 🏆
         const schluessel = new Date().toDateString() + '|' + n.b.kategorie;
         if (!state.bestes[schluessel] || n.b.deckung > state.bestes[schluessel]) {
           state.bestes[schluessel] = n.b.deckung;
@@ -3528,7 +3575,7 @@
       // 13.4: (a) ♻️ nur neu eingestellt / neu bewertet: bis zum leisen Ton (🔵 La-Lie ohne Preis, 🟡 morgen La-Lie) nur noch in der
       //           Fracht-App – 🟢/🥇/Hupe-Touren bleiben dabei ntfy-Mitteilungen.
       //       (b) leiser Ton (Stufe 3): die Tour geht über die Sammelliste an die App, der Ton kommt gesammelt (leiseSenden).
-      const leise = roh === 3 && einst.leiseBuendeln !== false;
+      const leise = roh === 3 && einst.leiseBuendeln !== false && !n.rueckZu; // 13.6: 🔙 Rücktouren kommen einzeln mit ihrem Ton
       n.viaListe = ((roh <= 2 && rohNeu <= 3) || leise) && !alsMitteilung && listeAn() && listeNeu(baueNachricht(mTitel, m.text, 2, mTag, mExtra), leise);
       // Geht die Tour jetzt als ntfy-Mitteilung raus (z. B. Preis erhöht → jetzt mit Ton), fällt ihre Fassung aus der Liste weg
       if (!n.viaListe && eVorher && (eVorher.k || []).some((x) => x.liste)) { listeWeg(sid); eVorher.k = eVorher.k.filter((x) => !x.liste); }
@@ -3604,7 +3651,7 @@
     const ladeOrte = pl.filter((p) => p.loadingType === 'LOADING'), entladeOrte = pl.filter((p) => p.loadingType !== 'LOADING');
     zeilen.push('🕐 Laden: ' + fensterKurz(ladeOrte[0] || start) + (ladeOrte.length > 1 ? ' (' + ladeOrte.length + ' Ladestellen)' : ''));
     zeilen.push('🕐 Entladen: ' + fensterKurz(entladeOrte[0] || pl[pl.length - 1]) + (entladeOrte.length > 1 ? ' (' + entladeOrte.length + ' Entladestellen)' : '') +
-      (b.mitRueck ? ' · 🏠 zurück ca. ' + wann(b.zurueck) : '') + (b.tage >= 1.95 ? ' · ' + zahl(b.tage, 1) + ' Fahrertage' : ''));
+      (b.mitRueck ? ' · 🏠 zurück ca. ' + wann(b.zurueck) : '') + (b.tage >= 1.95 && !b.kd ? ' · ' + zahl(b.tage, 1) + ' Fahrertage' : ''));
     if (b.knapp) zeilen.push('⚠️ ' + knappText(b));
     const km = b.leerKm + b.lastKm + (b.mitRueck ? b.rueckKm : 0);
     zeilen.push('🛣 ' + zahl(b.leerKm, 0) + ' + ' + zahl(b.lastKm, 0) + (b.mitRueck ? ' + ' + zahl(b.rueckKm, 0) : '') + ' km' +
@@ -3660,6 +3707,10 @@
     else if (n.rueckZu && n.rueckZu.manuell) zeilen.unshift('🔙 Rücktour ab ' + (n.rueckZu.ort || 'Abladeort') + (n.nurGut ? ' (andere Richtung als ' + zielNameVon(n.rueckZu) + ', nur 🟢/🥇)' : istNah(n.rueckZu) ? '' : ' Richtung ' + zielNameVon(n.rueckZu)) + ' · frei ab ' + wann(n.rueckZu.ende));
     else if (n.rueckZu) zeilen.unshift((n.nurGut ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') + ' (andere Richtung, nur 🟢/🥇)' : istNah(n.rueckZu) ? '🔙 Anschluss ab ' + (n.rueckZu.ort || 'Entladeort') : '🔙 Rückweg') +
       ' nach deiner Tour ' + (n.rueckZu.tour || ('nach ' + n.rueckZu.ort)) + ' · frei ab ' + wann(n.rueckZu.ende));
+    // 13.6: Rückfahrt „kostendeckend heim“ – so ist gerechnet
+    if (b.kd && n.rueckZu) zeilen.splice(1, 0, '🏠 Kostendeckend heim gerechnet: ' + zahl(b.leerKm + b.lastKm + b.rueckKm, 0) + ' km bis ' + zielNameVon(n.rueckZu) +
+      (b.kdTage ? ' + ' + b.kdTage + (b.kdTage === 1 ? ' Zusatztag' : ' Zusatztage') + ' (' + euro(b.kdTage * einst.fixkostenProTag) + ')' : ', kein Zusatztag') +
+      ' = ' + euro(b.kosten) + ' Kosten · den Tag in ' + (n.rueckZu.ort || 'der Entladestadt') + ' zahlt schon deine Tour');
     const titel = (n.rueckZu ? '🔙 ' : '') + (n.knapp ? '🤏 ' : '') + (n.stamm ? '🤝 ' : '') + (mk.length ? '✅ ' : '') + (n.preisGeaendert ? '🔄 ' : '') +
       (b.preis ? euro(b.preis) + ' (' + Math.round(b.deckung) + ' %)' : 'Preis abklären') +
       ' · ' + stadt(start) + ' → ' + stadt(pl[pl.length - 1]) + (b.knapp ? ' ⚠️' : '');
@@ -3868,7 +3919,10 @@
       je: listen.map((k) => { const i = state.listenInfo[k] || {}; return [state.anzahl[k] || 0, i.tag || '', i.sort || '', i.bis === undefined ? null : i.bis, jetzt - (state.echtT[k] || 0) < 3 * MIN ? 0 : 1]; }),
       dat: dat || undefined, not: notbetrieb() ? notBis() : undefined,
       std: [geprueft, gemeldet], warte: (state.nachzuegler || []).length,
-      pruefung: state.pruefungLaeuft ? Math.round((jetzt - (state.pruefungSeit || jetzt)) / 1000) : 0, haenger: state.haengerT || 0 })
+      pruefung: state.pruefungLaeuft ? Math.round((jetzt - (state.pruefungSeit || jetzt)) / 1000) : 0, haenger: state.haengerT || 0,
+      // 13.6: laufende Rücktour-Suchen – [Nummer, kostendeckend, zuletzt gesucht, Angebote ab dort, davon Richtung Ziel, gemeldet, Fehler]
+      rw: Object.keys(state.auftraege || {}).map((k) => state.auftraege[k]).filter(aktivAuftrag).slice(0, 4)
+        .map((a) => [a.id, a.kd ? 1 : 0, a.letzte || 0, a.anzahl || 0, a.richtung || 0, a.gefunden || 0, a.fehler ? String(a.fehler).slice(0, 60) : '']) })
       .then((ok) => { if (!ok && pcPulsT === jetzt) { pcPulsT = 0; pcPulsKey = ''; } });
   }
   // 📊 Gründe der letzten Stunde, zusammengefasst (z. B. „✗ Deckung #“: 212×) – zeigt, ob ein Filter zu viel aussortiert
@@ -4145,7 +4199,7 @@
     box.appendChild(el('div', 'color:#666', '🥇 ab ' + einst.goldAb + ' % · 🟢 ab ' + einst.gruenAb + ' % (Tagestour inkl. Heimfahrt ab ' + einst.tagestourGruenAb + ' %) · 🟡 ab ' + einst.gelbAb + ' % · 🔴 darunter · 🔵 Preis abklären (ohne Preis)'));
     Object.keys(state.auftraege || {}).map((k) => state.auftraege[k]).filter(aktivAuftrag).forEach((a) => {
       box.appendChild(el('div', 'color:#1f5fa8;font-weight:bold', '🔙 Anschluss-Suche ab ' + (a.ort || 'Entladeort') + (a.tour ? ' (' + a.tour + ')' : '') +
-        (istNah(a) ? ' · jede Richtung' : ' · Richtung ' + zielNameVon(a) + ' + 🟢/🥇 woandershin') + (a.manuell ? ' · selbst eingegeben' : '') +
+        (istNah(a) ? ' · jede Richtung' : ' · Richtung ' + zielNameVon(a) + ' + 🟢/🥇 woandershin') + (a.manuell ? ' · selbst eingegeben' : '') + (a.kd ? ' · 💶 kostendeckend heim reicht' : '') +
         (wegPunkte(a).length ? ' · 🛣️ auch auf dem Weg (' + wegPunkte(a).length + (wegPunkte(a).length === 1 ? ' Stelle' : ' Stellen') + ')' + (a.wegFehler ? ' ⚠️ ' + a.wegFehler : '') : '') +
         ' · frei ab ' + wann(a.ende) + ' · ' + (a.letzte ? (istNah(a) ? (a.richtung || 0) + ' Angebote ab dort, ' : (a.richtung || 0) + ' Richtung ' + zielNameVon(a) + ', ') + (a.gefunden || 0) + ' gemeldet · zuletzt ' + uhrzeit(a.letzte) : 'startet gleich') +
         (a.fehler ? ' · ⚠️ ' + a.fehler : '') + (imDienst() ? '' : ' · ruht außerhalb der Arbeitszeit')));
