@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      13.8
+// @version      13.9
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -287,7 +287,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '13.8';
+  const WAECHTER_VERSION = '13.9';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -1276,6 +1276,9 @@
     for (const n of neue) {
       const ag = ausschluss(n.o);
       if (ag) { notiere(n, '✗ ' + ag); continue; }
+      // 13.9: Ladetag ausgebucht (alle aktiven LKW verplant) – Touren ab Duisburg nicht mehr melden, Rücktouren schon
+      const ausgebucht = !n.rueckZu ? tagAusgebucht(n.o) : null;
+      if (ausgebucht) { notiere(n, '– ausgebucht: am ' + ausgebucht + ' sind alle LKW verplant (Fracht-App)'); continue; }
       // Gleiche Ladung zweimal eingestellt (z. B. von zwei Disponenten derselben Firma): nur einmal melden
       const dop = doppeltGemeldet(n.o);
       if (dop) { notiere(n, '– doppelt eingestellt (gleiche Firma, Strecke, Ladung und Preis), schon gemeldet'); alsGemeldet(n.o); (dop.doppelt = dop.doppelt || []).push(n.o.publicOfferId); continue; }
@@ -1429,6 +1432,7 @@
       for (const o of state.letzteZeilen.values()) {
         if (!o || o.deleted) continue;
         if (ausschluss(o)) continue;
+        if (tagAusgebucht(o)) continue; // 13.9
         const b = bewerte(o, state.letztePos, start);
         if (!b.machbar) continue;
         const stamm = istStamm(o);
@@ -2787,6 +2791,41 @@
   const istNah = (a) => (a && a.nah != null) ? !!a.nah : kmLuft({ lat: a.lat, lon: a.lon }, zielPunkt(a)) <= (Number(einst.heimRadius) || 0);
   const OHNE_PREIS_ANSCHLUSS_KM = 30; // 12.8: Touren ohne Preis meldet die Anschluss-Suche nur, wenn die Ladestelle so nah am Entladeort ist
   state.auftraege = lade('auftraege', {});
+  // ------------------- 📅 13.9: ausgebuchte Tage (Wunsch vom 16.12.) -------------------
+  // In der Fracht-App stellt Zoran je Tag ein, wie viele LKW aktiv sind; sind alle mit angenommenen Touren verplant, schickt die App
+  // die Liste der ausgebuchten Tage (typ 'tage' im Kanal …-auftrag). Für diese Ladetage meldet der Wächter keine Touren aus der
+  // normalen Suche (ab Duisburg) mehr – Rücktouren (🔙) laufen weiter.
+  state.volleTage = lade('volleTage', []);
+  state.tageT = lade('tageT', 0);
+  function volleTageAktuell() {
+    const heute = isoTag(new Date());
+    return (Array.isArray(state.volleTage) ? state.volleTage : []).filter((x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && x >= heute);
+  }
+  // alle möglichen Ladetage (ab heute) ausgebucht? → Anzeige-Text des ersten Tages, sonst null
+  function tagAusgebucht(o) {
+    const voll = volleTageAktuell();
+    if (!voll.length) return null;
+    const p = ((o && o.loadingplaces) || []).find((x) => x && x.loadingType === 'LOADING') || ((o && o.loadingplaces) || [])[0];
+    if (!p || !p.earliestLoadingDate) return null;
+    const heute = isoTag(new Date());
+    let d1 = p.earliestLoadingDate < heute ? heute : p.earliestLoadingDate;
+    const d2 = (p.latestLoadingDate || p.earliestLoadingDate) < d1 ? d1 : (p.latestLoadingDate || p.earliestLoadingDate);
+    const tag = new Date(zeitpunkt(d1, '12:00')), ende = zeitpunkt(d2, '12:00');
+    for (let i = 0; i < 31 && tag.getTime() <= ende; i++, tag.setDate(tag.getDate() + 1)) if (voll.indexOf(isoTag(tag)) === -1) return null;
+    return d1.slice(8, 10) + '.' + d1.slice(5, 7) + '.' + (d2 !== d1 ? '–' + d2.slice(8, 10) + '.' + d2.slice(5, 7) + '.' : '');
+  }
+  function tageMeldung(m) {
+    let d = null; try { d = JSON.parse(m.message); } catch (e) { return false; }
+    if (!d || d.typ !== 'tage' || !Array.isArray(d.voll)) return false;
+    const t = (m.time || 0) * 1000;
+    if (t <= (state.tageT || 0)) return true;
+    state.tageT = t; speichere('tageT', t);
+    state.volleTage = d.voll.filter((x) => typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x)).slice(0, 31);
+    speichere('volleTage', state.volleTage);
+    auftragMelden({ typ: 'ok', id: 'tage', t: Date.now(), voll: volleTageAktuell() });
+    try { zeichne(); } catch (e) { /* egal */ }
+    return true;
+  }
   let auftragGelesen = lade('auftragGelesen', []);
   let auftragHolenT = 0, rueckwegLaeuft = false;
   const aktivAuftrag = (a) => !!a && !a.aus && Date.now() < (a.ende || 0) + 36 * STD;
@@ -2842,6 +2881,7 @@
     const gelesen = new Set(auftragGelesen);
     let neu = false;
     for (const m of ms) {
+      if (tageMeldung(m)) { if (!gelesen.has(m.id)) { gelesen.add(m.id); auftragGelesen.push(m.id); neu = true; } continue; } // 13.9
       const kd = kdMeldung(m);
       if (kd) { if (kd === 'neu') neu = true; if (!gelesen.has(m.id)) { gelesen.add(m.id); auftragGelesen.push(m.id); } continue; }
       if (gelesen.has(m.id)) continue;
@@ -3988,6 +4028,7 @@
       std: [geprueft, gemeldet], warte: (state.nachzuegler || []).length,
       pruefung: state.pruefungLaeuft ? Math.round((jetzt - (state.pruefungSeit || jetzt)) / 1000) : 0, haenger: state.haengerT || 0,
       // 13.6: laufende Rücktour-Suchen – [Nummer, kostendeckend, zuletzt gesucht, Angebote ab dort, davon Richtung Ziel, gemeldet, Fehler]
+      voll: volleTageAktuell(), // 13.9: ausgebuchte Tage, wie sie der PC kennt
       rw: Object.keys(state.auftraege || {}).map((k) => state.auftraege[k]).filter(aktivAuftrag).slice(0, 4)
         .map((a) => [a.id, a.kd ? 1 : 0, a.letzte || 0, a.anzahl || 0, a.richtung || 0, a.gefunden || 0, a.fehler ? String(a.fehler).slice(0, 60) : '']) })
       .then((ok) => { if (!ok && pcPulsT === jetzt) { pcPulsT = 0; pcPulsKey = ''; } });
@@ -4264,6 +4305,8 @@
       (Number(einst.knappAb) > 0 ? ' · 🤏 ab ' + einst.knappAb + ' % still mit Preisvorschlag' : '') +
       (Number(einst.maxLadestellen) > 0 || Number(einst.maxEntladestellen) > 0 ? ' · höchstens ' + (Number(einst.maxLadestellen) || '∞') + ' Lade-/' + (Number(einst.maxEntladestellen) || '∞') + ' Entladestellen' : '')));
     box.appendChild(el('div', 'color:#666', '🥇 ab ' + einst.goldAb + ' % · 🟢 ab ' + einst.gruenAb + ' % (Tagestour inkl. Heimfahrt ab ' + einst.tagestourGruenAb + ' %) · 🟡 ab ' + einst.gelbAb + ' % · 🔴 darunter · 🔵 Preis abklären (ohne Preis)'));
+    if (volleTageAktuell().length) box.appendChild(el('div', 'color:#c8102e;font-weight:bold', '📅 Ausgebucht (Fracht-App): ' + volleTageAktuell().map((x) => x.slice(8, 10) + '.' + x.slice(5, 7) + '.').join(', ') +
+      ' – keine Touren ab Duisburg für diese Ladetage, Rücktouren laufen weiter'));
     Object.keys(state.auftraege || {}).map((k) => state.auftraege[k]).filter(aktivAuftrag).forEach((a) => {
       box.appendChild(el('div', 'color:#1f5fa8;font-weight:bold', '🔙 Anschluss-Suche ab ' + (a.ort || 'Entladeort') + (a.tour ? ' (' + a.tour + ')' : '') +
         (istNah(a) ? ' · jede Richtung' : ' · Richtung ' + zielNameVon(a) + ' + 🟢/🥇 woandershin') + (a.manuell ? ' · selbst eingegeben' : '') + (a.kd ? ' · 💶 kostendeckend heim reicht' : '') +

@@ -360,6 +360,20 @@ body.ist-live .marke i { background: #34d17a; box-shadow: 0 0 0 3px rgba(52,209,
 .kopf .stand.z-aus { color: #ffd0d5; }
 @media (prefers-reduced-motion: no-preference) { .kopf .stand.z-ok i { animation: puls 2.4s ease-out infinite; } .kopf .stand.z-aus i { animation: pulsRot 1.4s ease-out infinite; }
   @keyframes pulsRot { 0% { box-shadow: 0 0 0 0 rgba(255,77,94,.6); } 70% { box-shadow: 0 0 0 8px rgba(255,77,94,0); } 100% { box-shadow: 0 0 0 0 rgba(255,77,94,0); } } }
+/* 8.5: aktive LKW je Tag – ausgebuchte Tage */
+.gruppe.lkw-leiste { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--fg); }
+.gruppe.lkw-leiste.voll { background: color-mix(in srgb, #c8102e 10%, var(--surface)); }
+.gruppe.lkw-leiste span { min-width: 0; }
+.gruppe.lkw-tage { display: grid; gap: 8px; text-transform: none; letter-spacing: 0; font-size: 13.5px; color: var(--fg); margin-top: -2px; }
+.lkw-tag { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lkw-tag b { min-width: 92px; }
+.lkw-tag .zahl { display: inline-flex; align-items: center; gap: 4px; }
+.lkw-tag .zahl button { width: 34px; height: 34px; border: 0; border-radius: 999px; font: 700 18px var(--font); background: #1f6fd1; color: #fff; cursor: pointer; }
+.lkw-tag .zahl output { min-width: 22px; text-align: center; font-weight: 700; font-size: 16px; }
+.lkw-tag small { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+.lkw-tag small.voll { color: var(--accent); font-weight: 600; }
+.lkw-tage .lkw-ok { color: #1e8e4a; font-size: 12px; font-weight: 600; }
+.lkw-tage .lkw-warn { color: var(--accent); font-size: 12px; font-weight: 600; }
 .pc-warnung { margin: 0 10px 8px; padding: 10px 12px; border-radius: 12px; background: #c8102e; color: #fff; font-size: 13.5px; font-weight: 600; line-height: 1.35; box-shadow: var(--karte-schatten); }
 .pc-warnung.warn { background: #a85d00; }
 .ikon { display: grid; place-items: center; padding: 0; }
@@ -818,7 +832,7 @@ function listeAus(liste, kanal) {
 
 <script>
 (function () {
-  const APP_VERSION = '8.4 (16.12.)';
+  const APP_VERSION = '8.5 (16.12.)';
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -1155,9 +1169,10 @@ function listeAus(liste, kanal) {
     // Ältere Meldungen: nach der Art der Tour (☀️ heute leer, 🌙 Nacht, 🔁 Nacht und zurück)
     return a.art === 'Heute leer' || a.art === 'Nacht' || a.art === 'Nacht und zurück';
   }
-  const imReiter = (k) => {
+  const imReiter = (k, mitAusgebuchten) => {
     if (k === 'rueck') return angebote.filter((a) => a.rueckweg);
-    const normal = angebote.filter((a) => !a.rueckweg);
+    let voll = []; try { voll = mitAusgebuchten || ausgebuchtZeigen ? [] : volleTage(); } catch (e) { voll = []; }
+    const normal = angebote.filter((a) => !a.rueckweg && !tourAusgebucht(a, voll)); // 8.5: ausgebuchte Ladetage ausblenden
     return k === 'alle' ? normal : k === 'lalie' ? normal.filter(istLaLie) : k === 'mlalie' ? normal.filter(istMorgenLaLie) : normal.filter((a) => a.kanal === k);
   };
   const zeigeRueckReiter = () => { reiter = 'rueck'; schreib('reiter3', reiter); zeigeReiter(); zeigeListe(); try { window.scrollTo(0, 0); } catch (e) { /* egal */ } };
@@ -1355,6 +1370,8 @@ function listeAus(liste, kanal) {
   }
   function zeigeListe() {
     try { rwEingabeZeigen(); } catch (e) { /* egal */ }
+    let voll = []; try { voll = volleTage(); } catch (e) { voll = []; }
+    const wegAusgebucht = reiter === 'rueck' || ausgebuchtZeigen ? 0 : imReiter(reiter, true).length - imReiter(reiter).length;
     const alleImReiter = imReiter(reiter);
     zeigeUeberblick(alleImReiter);
     const l = sortiere(farbFilter ? alleImReiter.filter((a) => a.farbe === farbFilter) : alleImReiter);
@@ -1362,6 +1379,13 @@ function listeAus(liste, kanal) {
     const box = $('liste'); box.textContent = '';
     if (verbindungWeg) box.appendChild(h('div', { class: 'pc-warnung', role: 'status', text: '⚠️ ' + ((fehlGrund && fehlGrund.lang) || 'Keine Verbindung zum Mitteilungsdienst (ntfy).') + ' ' + (live && stand ? 'Die Liste zeigt den Stand von ' + uhrHM(stand) + ' Uhr. ' : '') + 'Neuer Versuch läuft …' }));
     else if (live) { const z = pcZustand(); if (z.dienst && (z.art === 'aus' || z.art === 'warn')) box.appendChild(h('div', { class: 'pc-warnung' + (z.art === 'warn' ? ' warn' : ''), role: 'status', text: '⚠️ ' + z.lang })); }
+    if (live && reiter !== 'rueck') { try { lkwBereich(voll).forEach((x) => box.appendChild(x)); } catch (e) { /* egal */ } }
+    if (live && wegAusgebucht && reiter !== 'rueck') box.appendChild(h('div', { class: 'gruppe lkw-leiste voll' },
+      h('span', { text: '📅 ' + voll.map(tagName).join(', ') + ' ausgebucht – ' + wegAusgebucht + (wegAusgebucht === 1 ? ' Tour' : ' Touren') + ' ab Duisburg für diese Ladetage ausgeblendet' }),
+      h('button', { type: 'button', class: 'allegesehen', onclick: () => { ausgebuchtZeigen = true; zeigeReiter(); zeigeListe(); } }, 'Zeigen')));
+    else if (live && ausgebuchtZeigen && voll.length && reiter !== 'rueck') box.appendChild(h('div', { class: 'gruppe lkw-leiste' },
+      h('span', { text: '📅 Touren für ausgebuchte Tage werden gerade gezeigt' }),
+      h('button', { type: 'button', class: 'allegesehen', onclick: () => { ausgebuchtZeigen = false; zeigeReiter(); zeigeListe(); } }, 'Ausblenden')));
     if (live) aktiveAuftraege().forEach((x) => {
       const n = gefundenFuer(x.id), st = rwStatus(x);
       const sieht = reiter === 'rueck' && !n ? rwSieht(x) : '';
@@ -1504,10 +1528,12 @@ function listeAus(liste, kanal) {
         if (alt && !alt.seitServer && Math.abs((alt.seit || 0) - t) < 6e5) { alt.seitServer = t; return; } // die eigene Meldung von hier
         if (alt && t <= ab) return;
         auftraege[d.id] = { id: d.id, tour: String(d.tour || ''), ort: String(d.ort || ''), lat: Number(d.lat), lon: Number(d.lon), ende: Number(d.ende) || t, seit: t, seitServer: t, ok: 0, aus: 0, grundAus: '', kd: !!d.kd,
+          ladeAb: Number(d.lade) > 0 ? Number(d.lade) : null, lkwVon: typeof d.lkwVon === 'string' ? d.lkwVon : null,
           manuell: !!d.manuell, zielName: d.manuell ? String(d.zielName || '') : '', zielLat: isFinite(Number(d.zielLat)) && d.zielLat !== null ? Number(d.zielLat) : null, zielLon: isFinite(Number(d.zielLon)) && d.zielLon !== null ? Number(d.zielLon) : null }; // 8.2: auch „eigene Tour“ übernehmen
       } else if (alt && d.typ === 'aus' && t >= ab && !alt.aus) { alt.aus = t; alt.grundAus = 'beendet'; }
       else if (alt && d.typ === 'kd' && t >= ab) { alt.kd = !!Number(d.an); } // 8.0: Haken „kostendeckend heim“ (auch von einem anderen Handy)
       else if (alt && d.typ === 'frei' && t >= ab && Number(d.ende) > 0) { alt.ende = Number(d.ende); } // 8.3: „frei ab“ geändert
+      else if (d.typ === 'ok' && d.id === 'tage' && Array.isArray(d.voll)) { tageOkSig = d.voll.slice().sort().join(','); } // 8.5: PC hat die ausgebuchten Tage
       else if (alt && d.typ === 'ok' && t >= ab) { alt.ok = alt.ok || t; if (d.aus && !alt.aus) { alt.aus = t; alt.grundAus = String(d.aus); } if (d.kd != null) alt.kdOk = !!Number(d.kd); if (d.frei != null) alt.freiOk = Number(d.frei); }
     });
   }
@@ -1560,17 +1586,19 @@ function listeAus(liste, kanal) {
       if (!ziel) { hinweis('Den Entladeort ' + a.ziel + ' finde ich nicht auf der Karte – Rückweg-Suche geht so leider nicht.'); return; }
       const ende = a.ende || (a.entladen && a.entladen.bis ? a.entladen.bis.getTime() : a.entladen && a.entladen.von ? a.entladen.von.getTime() + 2 * 36e5 : Date.now());
       const eltern = a.rueckZuId && auftragAktiv(auftraege[a.rueckZuId]) ? auftraege[a.rueckZuId] : null;
+      const ladeAb = a.laden && a.laden.von ? a.laden.von.getTime() : null; // 8.5: Ladetag – für „wie viele LKW sind verplant“
       if (eltern) { await auftragSenden({ typ: 'aus', id: eltern.id }); eltern.aus = Date.now(); eltern.grundAus = 'Rückladung angenommen'; }
       const heimKm = kmLuft(ziel, HEIM);
       if (heimKm <= OHNE_SUCHE_KM) {
-        auftraege[a.id] = { id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, lat: ziel.lat, lon: ziel.lon, ende: ende, seit: Date.now(), ok: 0, aus: Date.now(), grundAus: 'nah', heimKm: heimKm };
+        auftraege[a.id] = { id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, lat: ziel.lat, lon: ziel.lon, ende: ende, seit: Date.now(), ok: 0, aus: Date.now(), grundAus: 'nah', heimKm: heimKm, ladeAb: ladeAb, lkwVon: eltern ? eltern.id : null };
         hinweis((eltern ? 'Anschluss-Suche ab ' + eltern.ort + ' beendet. ' : '') + (heimKm < 25 ? 'Damit geht es zurück nach Hause' : a.ziel + ' liegt nah an ' + HEIM_NAME) + ' – die nächste Tour findet deine normale Suche.');
       } else {
-        await auftragSenden({ typ: 'an', id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, plz: ziel.plz, lat: Number(ziel.lat.toFixed(4)), lon: Number(ziel.lon.toFixed(4)), ende: ende });
-        auftraege[a.id] = { id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, lat: ziel.lat, lon: ziel.lon, ende: ende, seit: Date.now(), ok: 0, aus: 0, grundAus: '', heimKm: heimKm };
+        await auftragSenden({ typ: 'an', id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, plz: ziel.plz, lat: Number(ziel.lat.toFixed(4)), lon: Number(ziel.lon.toFixed(4)), ende: ende, lade: ladeAb, lkwVon: eltern ? eltern.id : undefined });
+        auftraege[a.id] = { id: a.id, tour: a.start + ' → ' + a.ziel, ort: a.ziel, lat: ziel.lat, lon: ziel.lon, ende: ende, seit: Date.now(), ok: 0, aus: 0, grundAus: '', heimKm: heimKm, ladeAb: ladeAb, lkwVon: eltern ? eltern.id : null };
         hinweis('Der Fracht-Wächter am PC sucht jetzt Anschlusstouren ab ' + a.ziel + ' ' + (heimKm <= HEIM_KM ? 'in jede Richtung' : 'Richtung ' + HEIM_NAME + (heimKm >= 150 ? ' (auch auf dem Weg)' : '') + ' – und gute (🟢/🥇) auch in andere Richtungen') + ' (frei ab ' + wannKurz(ende) + '). Treffer kommen mit 🔙.');
       }
       auftraegeMerken();
+      try { tageAnPc(true); } catch (e) { /* egal */ } // 8.5
       zeigeListe(); if (offen && offen.id === a.id) oeffne(a);
     } catch (err) {
       hinweis('Konnte nicht an den PC schicken. ' + sendeGrund(err) + ' Bitte nochmal versuchen.', 9000);
@@ -1731,6 +1759,7 @@ function listeAus(liste, kanal) {
         zielName: zielName, zielLat: z ? z.lat : null, zielLon: z ? z.lon : null, heimKm: kmLuft(o, z || HEIM), kd: kdAn, kdOk: null };
       auftraegeMerken();
       ortEl.value = ''; if (kdEl) kdEl.checked = false; rwFormAuf = false;
+      try { tageAnPc(true); } catch (e) { /* egal */ } // 8.5
       zeigeReiter(); zeigeListe();
       hinweis('Der PC sucht jetzt Rücktouren ab ' + o.name + ' ' + sucheArt(auftraege[id]) + ' (frei ab ' + wannKurz(ende) + '). Treffer erscheinen hier und kommen mit 🔙.', 7000);
     } catch (e) {
@@ -1765,6 +1794,84 @@ function listeAus(liste, kanal) {
     const box = h('input', { type: 'checkbox', checked: x.kd ? 'checked' : null, 'aria-label': 'Kostendeckend heim reicht' });
     box.addEventListener('change', () => kdUmschalten(x.id, box));
     return h('label', { class: klasse }, box, h('span', null, 'Kostendeckend heim reicht', h('small', { class: st.art, text: st.text })));
+  }
+  // ---------- 8.5: aktive LKW je Tag → ausgebuchte Tage (Wunsch vom 16.12.) ----------
+  // Je Tag stellt man ein, wie viele LKW fahren (ohne Einstellung 2). Jede angenommene Tour (auch eine eigene Rücktour-Suche) verplant
+  // einen LKW vom Ladetag bis „frei ab“; eine angenommene Rücktour gehört zum LKW der Hinfahrt. Sind alle aktiven LKW verplant, ist der
+  // Tag ausgebucht: der PC meldet für diesen Ladetag keine Touren ab Duisburg mehr (Wächter ab 13.9), die App blendet sie aus.
+  const FLOTTE = 2;
+  const isoT = (d) => d.getFullYear() + '-' + zweistellig(d.getMonth() + 1) + '-' + zweistellig(d.getDate());
+  const tagName = (iso) => { const d = new Date(iso + 'T12:00:00'), h0 = new Date(); h0.setHours(12, 0, 0, 0); const n = Math.round((d - h0) / 864e5);
+    return n === 0 ? 'Heute' : n === 1 ? 'Morgen' : d.toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' }); };
+  const naechsteTage = (n) => { const l = [], d = new Date(); d.setHours(12, 0, 0, 0); for (let i = 0; i < n; i++) { l.push(isoT(d)); d.setDate(d.getDate() + 1); } return l; };
+  let lkwAktiv = (() => { try { return JSON.parse(lies('lkwAktiv', '{}')) || {}; } catch (e) { return {}; } })();
+  const aktivAm = (iso) => (lkwAktiv[iso] != null && isFinite(Number(lkwAktiv[iso])) ? Number(lkwAktiv[iso]) : FLOTTE);
+  let tageOkSig = null, lkwOffen = false, ausgebuchtZeigen = false;
+  // verplante LKW je Tag: { iso: [Touren] } – gleicher LKW (Rücktour zur Hinfahrt, doppelte Suche ab demselben Ort am selben Tag) zählt einmal
+  function verplant() {
+    const lkwVon = (x, tiefe) => (x && x.lkwVon && auftraege[x.lkwVon] && (tiefe || 0) < 5 ? lkwVon(auftraege[x.lkwVon], (tiefe || 0) + 1) : x.id);
+    const gleich = {}, je = {};
+    Object.keys(auftraege).map((k) => auftraege[k]).filter((x) => x && isFinite(Number(x.ende)) && Number(x.ende) > 0).sort((x, y) => (x.seit || 0) - (y.seit || 0)).forEach((x) => {
+      const ende = new Date(Number(x.ende)), von = new Date(Number(x.ladeAb) > 0 ? Number(x.ladeAb) : Number(x.ende));
+      const schluessel = String(x.ort || '').toLowerCase() + '|' + isoT(ende);
+      const lkw = gleich[schluessel] || lkwVon(x); gleich[schluessel] = gleich[schluessel] || lkw;
+      const d = new Date(von); d.setHours(12, 0, 0, 0); const bis = new Date(ende); bis.setHours(12, 0, 0, 0);
+      for (let i = 0; i < 14 && d <= bis; i++, d.setDate(d.getDate() + 1)) {
+        const iso = isoT(d); je[iso] = je[iso] || {};
+        (je[iso][lkw] = je[iso][lkw] || []).push(x.tour || ('nach ' + x.ort));
+      }
+    });
+    const aus = {}; Object.keys(je).forEach((iso) => { aus[iso] = Object.keys(je[iso]).map((l) => je[iso][l][0]); });
+    return aus;
+  }
+  function volleTage() {
+    const v = verplant();
+    return naechsteTage(8).filter((iso) => (v[iso] || []).length >= aktivAm(iso));
+  }
+  const tagIstVoll = (iso, voll) => (voll || volleTage()).indexOf(iso) !== -1;
+  // alle möglichen Ladetage der Tour (ab heute) ausgebucht?
+  function tourAusgebucht(a, voll) {
+    if (!voll.length || !a || a.rueckweg || !a.laden || !a.laden.von) return false;
+    const d = new Date(Math.max(a.laden.von.getTime(), new Date().setHours(0, 0, 0, 0))); d.setHours(12, 0, 0, 0);
+    const bis = new Date(a.laden.bis || a.laden.von); bis.setHours(12, 0, 0, 0);
+    for (let i = 0; i < 31 && d <= bis; i++, d.setDate(d.getDate() + 1)) if (voll.indexOf(isoT(d)) === -1) return false;
+    return true;
+  }
+  let tageSendenT = 0;
+  async function tageAnPc(sofort) {
+    const voll = volleTage(), sig = voll.slice().sort().join(',');
+    if (!lies('kanal', '') || (!sofort && (sig === lies('tageGesendet', null) || Date.now() - tageSendenT < 2 * 60000))) return;
+    tageSendenT = Date.now();
+    try { await auftragSenden({ typ: 'tage', voll: voll, t: Date.now() }); schreib('tageGesendet', sig); }
+    catch (e) { if (sofort) hinweis('Konnte die ausgebuchten Tage nicht an den PC schicken. ' + sendeGrund(e) + ' Die App versucht es gleich nochmal.', 8000); }
+  }
+  function lkwAendern(iso, plus) {
+    lkwAktiv[iso] = Math.max(0, Math.min(6, aktivAm(iso) + plus));
+    Object.keys(lkwAktiv).forEach((k) => { if (k < isoT(new Date())) delete lkwAktiv[k]; });
+    schreib('lkwAktiv', JSON.stringify(lkwAktiv));
+    zeigeReiter(); zeigeListe(); tageAnPc(true);
+  }
+  function lkwBereich(voll) {
+    const v = verplant(), tage = naechsteTage(3);
+    const kurz = tage.map((iso) => tagName(iso) + ' ' + aktivAm(iso) + (voll.indexOf(iso) !== -1 ? ' (ausgebucht)' : '')).join(' · ');
+    const leiste = h('div', { class: 'gruppe lkw-leiste' + (voll.some((x) => tage.indexOf(x) !== -1) ? ' voll' : '') },
+      h('span', { text: '🚛 Aktive LKW: ' + kurz }),
+      h('button', { type: 'button', class: 'allegesehen', onclick: () => { lkwOffen = !lkwOffen; zeigeListe(); } }, lkwOffen ? 'Fertig' : 'Ändern'));
+    if (!lkwOffen) return [leiste];
+    const sig = voll.slice().sort().join(',');
+    const pcAlt = pcStand && Number(pcStand.v) && Number(pcStand.v) < 13.9;
+    const status = pcAlt ? h('div', { class: 'lkw-warn', text: '⚠️ Am PC erst den Fracht-Wächter 13.9 installieren – bis dahin meldet er alle Tage.' })
+      : tageOkSig === sig || (pcStand && Array.isArray(pcStand.voll) && pcStand.voll.slice().sort().join(',') === sig) ? h('div', { class: 'lkw-ok', text: '✓ PC weiß Bescheid' + (voll.length ? ': keine Touren ab Duisburg für ' + voll.map(tagName).join(', ') : '') })
+      : h('div', { text: '… wird an den PC geschickt' });
+    const zeilen = tage.map((iso) => {
+      const tour = v[iso] || [], istVoll = voll.indexOf(iso) !== -1;
+      return h('div', { class: 'lkw-tag' }, h('b', { text: tagName(iso) }),
+        h('span', { class: 'zahl' }, h('button', { type: 'button', 'aria-label': 'Weniger LKW ' + tagName(iso), onclick: () => lkwAendern(iso, -1) }, '−'),
+          h('output', { text: String(aktivAm(iso)) }), h('button', { type: 'button', 'aria-label': 'Mehr LKW ' + tagName(iso), onclick: () => lkwAendern(iso, 1) }, '+')),
+        h('span', { text: aktivAm(iso) === 1 ? 'LKW aktiv' : 'LKW aktiv' }),
+        h('small', { class: istVoll ? 'voll' : '', text: (tour.length ? tour.length + ' verplant: ' + tour.join(', ') : 'noch nichts verplant') + (istVoll ? ' → ausgebucht, keine Touren ab Duisburg' : '') }));
+    });
+    return [leiste, h('div', { class: 'gruppe lkw-tage' }, ...zeilen, status)];
   }
   // ---------- 8.3: „Frei ab“ je Suche – sofort oder eine Uhrzeit (Wunsch vom 16.12.) ----------
   const pcKannFrei = () => !(pcStand && Number(pcStand.v) && Number(pcStand.v) < 13.7);
@@ -2273,6 +2380,7 @@ function listeAus(liste, kanal) {
       if (pcEv) pcAus(pcEv);
       pcAktivT = alle.touren.concat(alle.liste || []).reduce((m, e) => Math.max(m, e && (e.event === 'message' || e.event === 'message_delete') ? (e.time || 0) * 1000 : 0), 0);
       if (auftragEv) { try { auftraegeAus(auftragEv); auftraegeMerken(); } catch (e) { /* egal */ } }
+      try { tageAnPc(false); } catch (e) { /* egal */ } // 8.5: ausgebuchte Tage geändert (neuer Tag, Tour angenommen …)? → an den PC
       nahNachholen();
       const heute0 = new Date(); heute0.setHours(0, 0, 0, 0);
       const vorher = new Set(angebote.map((a) => a.id)), warLive = live;
