@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      13.9
+// @version      13.10
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -22,6 +22,9 @@
     // Kanal in der ntfy-App. Nicht weitergeben: Wer den Namen kennt, kann mitlesen.
     NTFY_KANAL: '',
     NTFY_SERVER: 'https://ntfy.sh',
+    // 📡 13.10: ntfy.sh nimmt seit 16.12.2026 (ca. 18:20) keine Nachrichten mehr direkt aus Webseiten an („blocked“, 403).
+    // Senden und Löschen gehen darum über deine eigene Weiterleitung bei Cloudflare; Lesen geht weiter direkt an ntfy.
+    NTFY_WEITERLEITUNG: 'https://mz-weiterleitung.silent-resonance-f335.workers.dev',
     MAX_MELDUNGEN_AUF_EINMAL: 8,  // so viele Meldungen je Aktualisierung – der Rest kommt eine Runde später
     MAX_PRUEFUNGEN_AUF_EINMAL: 15, // so viele neue Angebote pro Aktualisierung werden genau geprüft
     WARNUNG_NACH_MINUTEN: 5,      // so lange keine neue Liste: Warnung aufs Handy
@@ -174,18 +177,64 @@
   const origFetch = window.fetch ? window.fetch.bind(window) : null;
   // Eigene Abfragen (Timocom-Details, LKW-Route, ntfy) mit Frist: eine hängende Verbindung darf nie die ganze Prüfung blockieren
   const FRIST_MS = 45 * 1000;
+  function ntfySendet(url, opt) {
+    const m = String((opt && opt.method) || 'GET').toUpperCase();
+    return m !== 'GET' || /\/(delete|publish|send|trigger)(\?|$)/.test(String(url));
+  }
+  function weiterleitung() { const w = String(CONFIG.NTFY_WEITERLEITUNG || ''); return /^https:\/\//.test(w) ? w.replace(/\/+$/, '') : ''; }
+  // 📡 13.10: letzter Fehler beim Senden an ntfy – steht im Kasten und beim Test-Push, damit man sieht, WAS nicht geht
+  let ntfyFehler = null;
+  function ntfyFehlerMerken(text) { ntfyFehler = { t: Date.now(), text: String(text || '').slice(0, 160) }; }
+  function ntfyFehlerText() {
+    if (!ntfyFehler || Date.now() - ntfyFehler.t > 30 * MIN) return '';
+    return ntfyFehler.text + ' (' + new Date(ntfyFehler.t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ')';
+  }
   function meinFetch(url, opt) {
     const istNtfy = String(url).indexOf(CONFIG.NTFY_SERVER) === 0;
     if (!CONFIG.NTFY_KANAL && istNtfy) return Promise.reject(new Error('Kein ntfy-Kanal eingetragen'));
+    const sendet = istNtfy && ntfySendet(url, opt);
+    const ziel = sendet && weiterleitung() ? weiterleitung() + String(url).slice(CONFIG.NTFY_SERVER.length) : url;
     const los = () => {
       const o = Object.assign({}, opt || {});
       if (!o.signal && typeof AbortSignal !== 'undefined' && AbortSignal.timeout) o.signal = AbortSignal.timeout(FRIST_MS);
-      return origFetch(url, o);
+      return origFetch(ziel, o);
     };
     if (!istNtfy) return los();
     // 🧯 13.8: Bremse für ntfy – erst die Erlaubnis, dann die Anfrage; antwortet ntfy „zu viele Anfragen“ (429), ruht alles 90 s
-    return ntfyBremse(ntfyNebensache(url, opt)).then(los).then((r) => { if (r && r.status === 429) ntfyPause429(); return r; });
+    return ntfyBremse(ntfyNebensache(url, opt)).then(los).then((r) => {
+      if (r && r.status === 429) ntfyPause429();
+      if (sendet && r && !r.ok && r.status !== 404) {
+        return r.clone().text().then((t) => {
+          let j = {}; try { j = JSON.parse(t) || {}; } catch (e) { /* kein JSON */ }
+          if (j.code === 40399 || j.error === 'blocked') ntfyFehlerMerken('ntfy sperrt das direkte Senden aus der Webseite (403) – Weiterleitung fehlt');
+          else if (j.von === 'mz-weiterleitung') ntfyFehlerMerken('Weiterleitung: ' + (j.error || r.status) + ' (' + r.status + ')');
+          else ntfyFehlerMerken('ntfy antwortet ' + r.status + (j.error ? ': ' + j.error : ''));
+        }).catch(() => ntfyFehlerMerken('ntfy antwortet ' + r.status)).then(() => r);
+      } else if (sendet && r && r.ok) ntfyFehler = null;
+      return r;
+    }, (e) => {
+      if (sendet) {
+        const warum = (e && (e.name === 'TimeoutError' ? 'keine Antwort in 45 s' : e.message)) || 'Fehler';
+        ntfyFehlerMerken(weiterleitung() ? 'Weiterleitung nicht erreichbar: ' + warum : 'ntfy nimmt aus der Webseite nichts mehr an (Sperre seit 16.12.) – Weiterleitung fehlt');
+      }
+      throw e;
+    });
   }
+  // 📡 13.10: Nur wenn ntfy selbst den Token ablehnt (Code 40101/40301), ist er wirklich ungültig. Die Webseiten-Sperre von
+  // ntfy.sh („blocked“, 40399) und Antworten der Weiterleitung sind KEIN Token-Fehler – am 16.12. hat der Wächter deswegen
+  // fälschlich auf „ohne Abo“ umgeschaltet.
+  async function echterTokenFehler(r) {
+    if (!r || (r.status !== 401 && r.status !== 403)) return false;
+    try { const j = await r.clone().json(); return j && (j.code === 40101 || j.code === 40301) && j.von !== 'mz-weiterleitung'; } catch (e) { return false; }
+  }
+  // Einmalig mit 13.10: die falsche „Token ungültig“-Markierung und eine alte Bremse vom 16.12. aufheben
+  try {
+    if (!localStorage.getItem('mzw_1310_aufgeraeumt')) {
+      localStorage.removeItem('mzw_ntfyTokenKaputt');
+      localStorage.removeItem('mzw_ntfyBremse');
+      localStorage.setItem('mzw_1310_aufgeraeumt', String(Date.now()));
+    }
+  } catch (e) { /* egal */ }
   // 🧯 13.8 (16.12.): ntfy.sh sperrt eine Internetverbindung für 1–4 Std., wenn von ihr zu viele Anfragen kommen – am 16.12.
   // ab ca. 18:25 waren PC und Handy gesperrt (nach Neustart von 3 Timocom-Tabs auf einmal und mehrfachem Neuladen der App).
   // Darum für alle Timocom-Tabs dieses PCs zusammen (Absprache über den Speicher des Browsers):
@@ -287,7 +336,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '13.9';
+  const WAECHTER_VERSION = '13.10';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -579,7 +628,9 @@
     const versuch = (rest) => meinFetch(CONFIG.NTFY_SERVER, { method: 'POST', body: JSON.stringify(nachricht), headers: ntfyHeaders() })
       .then((r) => {
         // Token abgelehnt: ab jetzt ohne Token und diese Meldung gleich nochmal ohne Token schicken
-        if ((r.status === 401 || r.status === 403) && ntfyToken()) { tokenAbgelehnt(); return versuch(rest); }
+        if ((r.status === 401 || r.status === 403) && ntfyToken()) {
+          return echterTokenFehler(r).then((echt) => { if (!echt) return false; tokenAbgelehnt(); return versuch(rest); });
+        }
         if (r.status === 429) {
           // Tageskontingent des Kontos leer? Dann ab sofort Notbetrieb: Wichtiges ohne Konto, der Rest entfällt
           const warNot = notbetrieb();
@@ -3237,7 +3288,7 @@
     if (!origFetch || CONFIG.TESTMODUS) return;
     try {
       const r = await meinFetch(CONFIG.NTFY_SERVER + '/v1/account', { headers: ntfyHeaders() });
-      if (r.status === 401 && ntfyToken()) { tokenAbgelehnt(); return; }
+      if (r.status === 401 && ntfyToken()) { if (await echterTokenFehler(r)) tokenAbgelehnt(); return; }
       if (!r.ok) return;
       const j = await r.json();
       if (j && j.limits && j.stats && typeof j.stats.messages === 'number') {
@@ -3553,7 +3604,9 @@
       if (!origFetch) return;
       // Erst wenn ntfy das Löschen bestätigt, ist die Meldung aus der App weg – sonst später nochmal versuchen
       const versuch = (nochmal) => meinFetch(url, { headers: ntfyHeaders() }).then((r) => {
-        if ((r.status === 401 || r.status === 403) && ntfyToken() && nochmal) { tokenAbgelehnt(); return versuch(false); }
+        if ((r.status === 401 || r.status === 403) && ntfyToken() && nochmal) {
+          return echterTokenFehler(r).then((echt) => { if (!echt) throw new Error('ntfy ' + r.status); tokenAbgelehnt(); return versuch(false); });
+        }
         if (!r.ok) throw new Error('ntfy ' + r.status);
       });
       versuch(true).catch(() => {
@@ -4361,6 +4414,7 @@
       box.appendChild(upd);
       box.appendChild(el('div', 'color:#2e7d32;font-weight:bold', 'Neue Version ' + state.updateDa + ' – nach dem Aktualisieren beide Timocom-Tabs mit F5 neu laden'));
     }
+    if (ntfyFehlerText()) box.appendChild(el('div', 'color:#c8102e;font-weight:bold', '📡 Senden ans Handy klappt nicht: ' + ntfyFehlerText()));
     if (tokenKaputt()) box.appendChild(el('div', 'color:#c8102e;font-weight:bold', '⚠️ ntfy-Token ungültig – Meldungen gehen ohne Abo raus. Neuen Token in ⚙ Einstellungen eintragen.'));
     box.appendChild(el('div', ntfyHeute() > ntfyReserve() ? 'color:#c8102e' : 'color:#666', '📨 ntfy-Nachrichten ' + (ntfyServerAktuell() ? 'heute: ' : 'letzte 24 Std.: ') + ntfyHeute() + ' von ' +
       zahl(ntfyLimit(), 0) + (ntfyServerAktuell() ? ' (laut ntfy' + (state.ntfyServer.reset ? ', neu ab ' + uhrzeit(state.ntfyServer.reset).slice(7) + ' Uhr' : '') + ')' : ' (geschätzt)') +
@@ -4388,7 +4442,7 @@
     test.onclick = () => {
       test.disabled = true;
       sende('Test vom Fracht-Wächter', 'Wenn du das auf dem Handy siehst, klappt alles.', 3, 'bell')
-        .then((ok) => { setzeStatus(ok ? 'Test-Push gesendet ✔' : 'Test-Push fehlgeschlagen ✖'); });
+        .then((ok) => { setzeStatus(ok ? 'Test-Push gesendet ✔' : 'Test-Push fehlgeschlagen ✖' + (ntfyFehlerText() ? ' – ' + ntfyFehlerText() : '')); });
     };
     box.appendChild(test);
     const topKnopf = el('button', knopfCss + 'background:#fff;color:#c8102e;', state.topLaeuft ? '⏳ läuft …' : '📤 Beste je Reiter senden');

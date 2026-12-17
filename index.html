@@ -832,7 +832,14 @@ function listeAus(liste, kanal) {
 
 <script>
 (function () {
-  const APP_VERSION = '8.5 (16.12.)';
+  const APP_VERSION = '8.6 (17.12.)';
+  // 📡 8.6: ntfy.sh nimmt seit 16.12.2026 keine Nachrichten mehr direkt aus Webseiten an. Senden geht darum über die
+  // eigene Weiterleitung bei Cloudflare (nur mit deinem Token); Lesen geht weiter direkt an ntfy.sh.
+  const WEITERLEITUNG = 'https://mz-weiterleitung.silent-resonance-f335.workers.dev';
+  function sendeAdresse(topic, token) {
+    const w = /^https:\/\//.test(WEITERLEITUNG) ? WEITERLEITUNG.replace(/\/+$/, '') : '';
+    return (w && token ? w : 'https://ntfy.sh') + '/' + encodeURIComponent(topic);
+  }
   const $ = (id) => document.getElementById(id);
   const h = (tag, attrs, ...kinder) => {
     const el = document.createElement(tag);
@@ -1101,7 +1108,7 @@ function listeAus(liste, kanal) {
   function herzSenden(text) {
     const kanal = lies('kanal', ''), token = lies('token', '');
     if (!kanal) return;
-    try { fetch('https://ntfy.sh/' + encodeURIComponent(kanal + '-app'), { method: 'POST', body: text, keepalive: true, headers: token ? { Authorization: 'Bearer ' + token } : {} }).catch(() => { /* egal */ }); } catch (e) { /* egal */ }
+    try { fetch(sendeAdresse(kanal + '-app', token), { method: 'POST', body: text, keepalive: true, headers: token ? { Authorization: 'Bearer ' + token } : {} }).catch(() => { /* egal */ }); } catch (e) { /* egal */ }
   }
   function herzschlag() {
     if (!amHandy || !kannTon() || document.visibilityState !== 'visible' || Date.now() - letzterHerzschlag < 50000) return;
@@ -1544,11 +1551,11 @@ function listeAus(liste, kanal) {
     let fehler = null;
     for (let v = 0; v < 2; v++) {
       try {
-        const r = await fetch('https://ntfy.sh/' + encodeURIComponent(kanal + '-auftrag'), { method: 'POST', body: JSON.stringify(d), headers: token ? { Authorization: 'Bearer ' + token } : {} });
+        const r = await fetch(sendeAdresse(kanal + '-auftrag', token), { method: 'POST', body: JSON.stringify(d), headers: token ? { Authorization: 'Bearer ' + token } : {} });
         if (r.ok) return;
-        let txt = ''; try { const j = await r.json(); txt = (j && j.error) || ''; } catch (e) { /* egal */ }
+        let txt = '', von = ''; try { const j = await r.json(); txt = (j && j.error) || ''; von = (j && j.von) || ''; } catch (e) { /* egal */ }
         fehler = new Error('ntfy ' + r.status + (txt ? ' – ' + txt : ''));
-        fehler.status = r.status;
+        fehler.status = r.status; fehler.von = von;
         if (r.status !== 429 && r.status < 500) break; // Zugang abgelehnt o. Ä.: nochmal hilft nicht
       } catch (e) { fehler = e; }
       if (v === 0) await new Promise((ok) => setTimeout(ok, 2500));
@@ -1558,9 +1565,12 @@ function listeAus(liste, kanal) {
   function sendeGrund(e) {
     const st = e && e.status;
     if (st === 429) return 'Der Mitteilungsdienst (ntfy) meldet „zu viele Anfragen“ (' + String(e.message).slice(0, 120) + ').';
+    if (st === 403 && /blocked/.test(String(e.message))) return 'ntfy.sh nimmt aus Webseiten nichts mehr an – die Weiterleitung fehlt (Token unter ⚙ eingetragen?).';
+    if (e && e.von === 'mz-weiterleitung') return 'Die Weiterleitung lehnt ab: ' + String(e.message).replace(/^ntfy \d+ – /, '') + ' – bitte unter ⚙ den Token prüfen.';
     if (st === 401 || st === 403) return 'Der Mitteilungsdienst lehnt den Zugang ab – bitte unter ⚙ den Token prüfen.';
     if (st) return 'Der Mitteilungsdienst antwortet mit Fehler ' + String(e.message).slice(0, 120) + '.';
-    return 'Das Handy erreicht den Mitteilungsdienst gerade nicht (Internet?).';
+    if (!lies('token', '')) return 'Ohne Token kann die App nichts mehr senden (ntfy-Sperre seit 16.12.) – bitte den persönlichen Link nochmal öffnen.';
+    return 'Das Handy erreicht die Weiterleitung gerade nicht (Internet?).';
   }
   const wannKurz = (ms) => {
     const d = new Date(ms), h0 = new Date(); h0.setHours(0, 0, 0, 0);
@@ -2307,7 +2317,7 @@ function listeAus(liste, kanal) {
       const c = navigator.connection || {};
       const d = Object.assign({ typ: typ, v: APP_VERSION, t: Date.now(), handy: amHandy ? 1 : 0,
         netz: [c.type || '', c.effectiveType || '', c.downlink != null ? c.downlink : '', c.rtt != null ? c.rtt : ''].join('/') }, daten || {});
-      fetch('https://ntfy.sh/' + encodeURIComponent(kanal + '-diag'), { method: 'POST', body: JSON.stringify(d), headers: token ? { Authorization: 'Bearer ' + token } : {} }).catch(() => { /* egal */ });
+      fetch(sendeAdresse(kanal + '-diag', token), { method: 'POST', body: JSON.stringify(d), headers: token ? { Authorization: 'Bearer ' + token } : {} }).catch(() => { /* egal */ });
     } catch (e) { /* Diagnose ist nicht lebenswichtig */ }
   }
   function ladeGescheitert(e) {
