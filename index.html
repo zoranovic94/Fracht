@@ -832,7 +832,10 @@ function listeAus(liste, kanal) {
 
 <script>
 (function () {
-  const APP_VERSION = '8.6 (17.12.)';
+  const APP_VERSION = '8.7 (17.12.)';
+  // 8.7: Wächter-Versionen Stelle für Stelle vergleichen – „13.10“ ist neuer als „13.9“ (als Zahl wäre es 13,1 und damit „alt“)
+  function vNr(v) { const t = String(v || '').trim().split('.').map((x) => parseInt(x, 10)); return (Number.isFinite(t[0]) ? t[0] : 0) * 1000 + (Number.isFinite(t[1]) ? t[1] : 0); }
+  const pcAelter = (min) => !!(pcStand && pcStand.v && vNr(pcStand.v) > 0 && vNr(pcStand.v) < vNr(min));
   // 📡 8.6: ntfy.sh nimmt seit 16.12.2026 keine Nachrichten mehr direkt aus Webseiten an. Senden geht darum über die
   // eigene Weiterleitung bei Cloudflare (nur mit deinem Token); Lesen geht weiter direkt an ntfy.sh.
   const WEITERLEITUNG = 'https://mz-weiterleitung.silent-resonance-f335.workers.dev';
@@ -1474,7 +1477,7 @@ function listeAus(liste, kanal) {
     const ab = pcStand && isFinite(pcStand.ab) ? Number(pcStand.ab) : 8, bis = pcStand && isFinite(pcStand.bis) ? Number(pcStand.bis) : 18;
     const dienst = ab === bis || (ab < bis ? std >= ab && std < bis : std >= ab || std < bis);
     // lebt der PC? Lebenszeichen (alle 10 Min., eins darf mal verloren gehen) oder irgendeine Meldung/Löschung in den letzten 15 Min.
-    const grenze = (pcStand && pcStand.v === '10.2' && pcStand.dienst === false ? 75 : pcStand && Number(pcStand.v) >= 10.4 ? 16 : 22) * 60000; // 10.2: abends stündlich · ab 10.4 wird ein verlorenes Lebenszeichen nach 1 Min. wiederholt
+    const grenze = (pcStand && pcStand.v === '10.2' && pcStand.dienst === false ? 75 : pcStand && vNr(pcStand.v) >= vNr('10.4') ? 16 : 22) * 60000; // 10.2: abends stündlich · ab 10.4 wird ein verlorenes Lebenszeichen nach 1 Min. wiederholt
     const zuletzt = Math.max(pcStand ? pcStand.serverT : 0, pcAktivT);
     const lebt = (pcStand && jetzt - pcStand.serverT <= grenze) || (pcAktivT && jetzt - pcAktivT <= 15 * 60000);
     const z = (art, kurz, lang) => ({ art: art, kurz: kurz, lang: lang, dienst: dienst });
@@ -1618,7 +1621,7 @@ function listeAus(liste, kanal) {
   // aber erst, wenn der PC den Wächter 12.7 hat (der alte würde wieder „nah“ sagen). Nur für Aufträge, die noch laufen.
   let nahNachholenLaeuft = false;
   async function nahNachholen() {
-    if (nahNachholenLaeuft || !pcStand || !(Number(pcStand.v) >= 12.7) || !lies('kanal', '')) return;
+    if (nahNachholenLaeuft || !pcStand || !(vNr(pcStand.v) >= vNr('12.7')) || !lies('kanal', '')) return;
     const liste = Object.keys(auftraege).map((k) => auftraege[k]).filter((x) => x.grundAus === 'nah' && !x.nachgeholt && heimKmVon(x) > OHNE_SUCHE_KM &&
       isFinite(Number(x.lat)) && isFinite(Number(x.lon)) && Date.now() < (Number(x.ende) || 0) + 36 * 36e5);
     if (!liste.length) return;
@@ -1746,7 +1749,7 @@ function listeAus(liste, kanal) {
     const ortText = ortEl.value.trim(), zielText = zielEl.value.trim();
     if (!ortText) { hinweis('Bitte den Abladeort eingeben (Stadt oder PLZ).'); ortEl.focus(); return; }
     if (!lies('kanal', '')) { hinweis('Erst in den Einstellungen deinen Kanal eintragen.'); return; }
-    if (pcStand && Number(pcStand.v) && Number(pcStand.v) < 12.8) { hinweis('Dafür braucht der PC den Fracht-Wächter 12.8 – bitte am PC aktualisieren (grüner Knopf in der Box).', 8000); return; }
+    if (pcAelter('12.8')) { hinweis('Dafür braucht der PC den Fracht-Wächter 12.8 – bitte am PC aktualisieren (grüner Knopf in der Box).', 8000); return; }
     los.disabled = true; los.textContent = '… suche Ort';
     try {
       const o = await ortOderPlz(ortText);
@@ -1779,7 +1782,7 @@ function listeAus(liste, kanal) {
   // ---------- 8.0: „Kostendeckend heim reicht“ (Wunsch vom 16.12.) ----------
   // Ist die Hinfahrt gut bezahlt, reicht es, wenn die Rücktour die Fahrt nach Hause bezahlt: Der Wächter (ab 13.6) rechnet dann
   // alle km bis nach Hause (Anfahrt + Tour + leer heim) und nur zusätzliche Tage – den Tag am Abladeort zahlt schon die Hinfahrt.
-  const pcKannKd = () => !(pcStand && Number(pcStand.v) && Number(pcStand.v) < 13.6);
+  const pcKannKd = () => !pcAelter('13.6');
   function kdStatus(x) {
     const ziel = x.zielName || HEIM_NAME;
     if (!x.kd) return { text: 'Hinfahrt gut bezahlt? Dann zählt eine Rücktour schon, wenn sie die Fahrt bis ' + ziel + ' bezahlt.', art: '' };
@@ -1869,7 +1872,7 @@ function listeAus(liste, kanal) {
       h('button', { type: 'button', class: 'allegesehen', onclick: () => { lkwOffen = !lkwOffen; zeigeListe(); } }, lkwOffen ? 'Fertig' : 'Ändern'));
     if (!lkwOffen) return [leiste];
     const sig = voll.slice().sort().join(',');
-    const pcAlt = pcStand && Number(pcStand.v) && Number(pcStand.v) < 13.9;
+    const pcAlt = pcAelter('13.9');
     const status = pcAlt ? h('div', { class: 'lkw-warn', text: '⚠️ Am PC erst den Fracht-Wächter 13.9 installieren – bis dahin meldet er alle Tage.' })
       : tageOkSig === sig || (pcStand && Array.isArray(pcStand.voll) && pcStand.voll.slice().sort().join(',') === sig) ? h('div', { class: 'lkw-ok', text: '✓ PC weiß Bescheid' + (voll.length ? ': keine Touren ab Duisburg für ' + voll.map(tagName).join(', ') : '') })
       : h('div', { text: '… wird an den PC geschickt' });
@@ -1884,7 +1887,7 @@ function listeAus(liste, kanal) {
     return [leiste, h('div', { class: 'gruppe lkw-tage' }, ...zeilen, status)];
   }
   // ---------- 8.3: „Frei ab“ je Suche – sofort oder eine Uhrzeit (Wunsch vom 16.12.) ----------
-  const pcKannFrei = () => !(pcStand && Number(pcStand.v) && Number(pcStand.v) < 13.7);
+  const pcKannFrei = () => !pcAelter('13.7');
   async function freiSetzen(id, ms, el) {
     const x = auftraege[id];
     if (!x || !isFinite(ms)) return;
