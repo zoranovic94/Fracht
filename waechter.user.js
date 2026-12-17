@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Timocom Fracht-Wächter (MZ Transport)
 // @namespace    https://www.mz-transport.de/
-// @version      13.10
+// @version      13.11
 // @description  Meldet neue, lohnende Frachten aus deiner Timocom-Suche per Push aufs Handy – mit Kostenrechnung, Zeitprüfung, Rückladungs-Check, Kontaktdaten und LKW-Position aus RIO.
 // @match        https://my.timocom.com/*
 // @match        https://iam.timocom.com/*
@@ -336,7 +336,7 @@
   function ntfyHeaders(h) { const t = ntfyToken(); return t ? Object.assign({ 'Authorization': 'Bearer ' + t }, h || {}) : (h || {}); }
   // 💚 Lebenszeichen für die Frachtradar-App (Kanal …-pc): Läuft der Wächter, ist Timocom angemeldet, kommt die Suchliste?
   // Die App zeigt danach „Live“ nur, wenn hier wirklich alles läuft – sonst „PC offline“, „Timocom abgemeldet“ oder „Liste steht“.
-  const WAECHTER_VERSION = '13.10';
+  const WAECHTER_VERSION = '13.11';
   const TAB_ID = Math.random().toString(36).slice(2, 8); // mehrere Timocom-Tabs auseinanderhalten
   function pcMelden(d) {
     if (!origFetch || CONFIG.TESTMODUS) return Promise.resolve(true);
@@ -1294,6 +1294,8 @@
     schlangeT = setTimeout(() => {
       schlangeT = null;
       if (state.pruefungLaeuft || !(state.nachzuegler || []).length) return;
+      // 13.11: fällige Rücktour-Suche zuerst, danach geht es mit der Warteschlange weiter
+      if (rueckwegFaellig()) { rueckwegRunde().catch((e) => console.warn('[Fracht-Wächter]', e)).then(() => schlangeWeiter()); return; }
       const jetzt = Date.now();
       const zeilen = new Map();
       for (const [k, l] of probeListen) if (jetzt - l.t < 10 * MIN) l.zeilen.forEach((o) => { if (o && o.publicOfferId && !o.deleted && !zeilen.has(o.publicOfferId)) zeilen.set(o.publicOfferId, { o: o, such: k, filter: l.filter }); });
@@ -2963,6 +2965,17 @@
     }
     if (neu) { auftragGelesen = auftragGelesen.slice(-300); speichere('auftragGelesen', auftragGelesen); speichereAuftraege(); zeichne(); }
   }
+  // 13.11 (17.12.): Nach dem Timocom-Ausfall arbeitete der Wächter ständig eine lange Warteschlange ab („Prüfung läuft“) –
+  // die Rücktour-Suche wartet aber auf eine Pause und kam darum seit dem Vorabend nicht mehr dran. Jetzt bekommt sie
+  // zwischen zwei Prüfungen den Vorrang, sobald sie fällig ist (alle 4 Min., auf dem Weg alle 6 Min.).
+  function rueckwegFaellig() {
+    if (CONFIG.TESTMODUS && !window.__mzwRueckTest) return false;
+    if (rueckwegLaeuft || !binLeiter || !imDienst() || !authToken || !state.letzteAnfrage) return false;
+    if (abfragenLetzteStunde() >= maxAbfragen() - 2) return false;
+    const jetzt = Date.now();
+    return Object.keys(state.auftraege || {}).map((k) => state.auftraege[k]).filter(aktivAuftrag)
+      .some((x) => jetzt - (x.letzte || 0) >= 4 * MIN || (wegPunkte(x).length && jetzt - (x.wegLetzte || 0) >= WEG_RUNDE_MIN * MIN && abfragenLetzteStunde() < maxAbfragen() - 10));
+  }
   async function rueckwegRunde() {
     if (CONFIG.TESTMODUS && !window.__mzwRueckTest) return;
     if (!binLeiter) return;
@@ -2970,11 +2983,12 @@
     const offen = Object.keys(state.auftraege).map((k) => state.auftraege[k]).filter(aktivAuftrag);
     if (!offen.length || rueckwegLaeuft || state.pruefungLaeuft) return;
     if (!imDienst() || !authToken || !state.letzteAnfrage) return;
-    if (abfragenLetzteStunde() >= maxAbfragen() - 15) return; // Reserve für die normale Suche lassen
+    // 13.11: Rücktour-Suchen gehen vor – sie dürfen bis kurz vor das Stundenlimit (vorher war bei viel Betrieb nie Platz)
+    if (abfragenLetzteStunde() >= maxAbfragen() - 2) return;
     const a = offen.filter((x) => Date.now() - (x.letzte || 0) >= 4 * MIN).sort((x, y) => (x.letzte || 0) - (y.letzte || 0))[0];
     if (!a) {
       // 12.9: 🛣️ auf dem Weg – nur wenn gerade nichts anderes dran ist und genug Abfragen frei sind
-      if (nurKontakteFrei()) return;
+      if (abfragenLetzteStunde() >= maxAbfragen() - 10) return; // 13.11: vorher nur bei viel Luft (nurKontakteFrei) – kam bei Betrieb nie dran
       const w = offen.filter((x) => wegPunkte(x).length && Date.now() - (x.wegLetzte || 0) >= WEG_RUNDE_MIN * MIN).sort((x, y) => (x.wegLetzte || 0) - (y.wegLetzte || 0))[0];
       if (!w) return;
       rueckwegLaeuft = true; w.wegLetzte = Date.now();
