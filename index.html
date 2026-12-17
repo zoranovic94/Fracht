@@ -832,7 +832,7 @@ function listeAus(liste, kanal) {
 
 <script>
 (function () {
-  const APP_VERSION = '8.7 (17.12.)';
+  const APP_VERSION = '8.8 (17.12.)';
   // 8.7: Wächter-Versionen Stelle für Stelle vergleichen – „13.10“ ist neuer als „13.9“ (als Zahl wäre es 13,1 und damit „alt“)
   function vNr(v) { const t = String(v || '').trim().split('.').map((x) => parseInt(x, 10)); return (Number.isFinite(t[0]) ? t[0] : 0) * 1000 + (Number.isFinite(t[1]) ? t[1] : 0); }
   const pcAelter = (min) => !!(pcStand && pcStand.v && vNr(pcStand.v) > 0 && vNr(pcStand.v) < vNr(min));
@@ -1180,7 +1180,7 @@ function listeAus(liste, kanal) {
     return a.art === 'Heute leer' || a.art === 'Nacht' || a.art === 'Nacht und zurück';
   }
   const imReiter = (k, mitAusgebuchten) => {
-    if (k === 'rueck') return angebote.filter((a) => a.rueckweg);
+    if (k === 'rueck') return angebote.filter((a) => a.rueckweg || abAbladeort(a));
     let voll = []; try { voll = mitAusgebuchten || ausgebuchtZeigen ? [] : volleTage(); } catch (e) { voll = []; }
     const normal = angebote.filter((a) => !a.rueckweg && !tourAusgebucht(a, voll)); // 8.5: ausgebuchte Ladetage ausblenden
     return k === 'alle' ? normal : k === 'lalie' ? normal.filter(istLaLie) : k === 'mlalie' ? normal.filter(istMorgenLaLie) : normal.filter((a) => a.kanal === k);
@@ -1419,7 +1419,7 @@ function listeAus(liste, kanal) {
       if (neuL.length) box.appendChild(h('div', { class: 'gruppe frisch' }, neuL.length + (neuL.length === 1 ? ' neue Rücktour' : ' neue Rücktouren') + ' (mit NEU markiert)',
         h('button', { type: 'button', class: 'allegesehen', onclick: () => { neuL.forEach(alsGelesen); zeigeReiter(); zeigeListe(); } }, '✓ alle gesehen')));
       const gruppen = new Map();
-      l.forEach((a) => { const k = a.rueckZuId || '?'; if (!gruppen.has(k)) gruppen.set(k, []); gruppen.get(k).push(a); });
+      l.forEach((a) => { const k = a.rueckZuId || abAbladeort(a) || '?'; if (!gruppen.has(k)) gruppen.set(k, []); gruppen.get(k).push(a); });
       gruppen.forEach((liste, k) => {
         const x = auftraege[k];
         const kopf = x ? '🔙 Ab ' + x.ort + (x.manuell ? (x.zielName ? ' Richtung ' + x.zielName : '') + ' · eigene Tour' : ' · nach deiner Tour ' + x.tour) + ' · frei ab ' + wannKurz(x.ende) + (auftragAktiv(x) ? '' : ' · Suche beendet')
@@ -1524,6 +1524,23 @@ function listeAus(liste, kanal) {
   let auftraege = (() => { try { return JSON.parse(lies('auftraege', '{}')) || {}; } catch (e) { return {}; } })();
   const auftragAktiv = (x) => !!x && !x.aus && Date.now() < (Number(x.ende) || 0) + 36 * 36e5;
   const aktiveAuftraege = () => Object.keys(auftraege).map((k) => auftraege[k]).filter(auftragAktiv);
+  // 8.8 (Wunsch vom 17.12.): Touren, die der Wächter ab deinem Abladeort gerechnet hat (LKW-Standort höchstens 30 km davon,
+  // z. B. aus dem Timocom-Tab „Emden (70 km)“), stehen zusätzlich im Reiter 🔙 – nicht nur die der Rücktour-Suche selbst.
+  // Touren, die enden, bevor der LKW frei ist, nicht.
+  const AB_ABLADEORT_KM = 30;
+  function abAbladeort(a) {
+    if (!a || a.rueckweg || !Array.isArray(a.punkte)) return '';
+    const lkw = a.punkte.find((p) => p.typ === 'A');
+    if (!lkw) return '';
+    for (const k of Object.keys(auftraege)) {
+      const x = auftraege[k];
+      if (!auftragAktiv(x) || !Number.isFinite(Number(x.lat)) || !Number.isFinite(Number(x.lon))) continue;
+      if (kmLuft(lkw, { lat: Number(x.lat), lon: Number(x.lon) }) > AB_ABLADEORT_KM) continue;
+      if (a.ende && Number(x.ende) && a.ende < Number(x.ende)) continue;
+      return k;
+    }
+    return '';
+  }
   function auftraegeMerken() {
     Object.keys(auftraege).forEach((k) => { if (Date.now() > (Number(auftraege[k].ende) || 0) + 3 * 864e5) delete auftraege[k]; });
     schreib('auftraege', JSON.stringify(auftraege));
@@ -1581,7 +1598,7 @@ function listeAus(liste, kanal) {
     const tage = Math.round((new Date(d).setHours(0, 0, 0, 0) - h0.getTime()) / 864e5);
     return (tage === 0 ? 'heute ' : tage === 1 ? 'morgen ' : d.toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' }) + ' ') + hm;
   };
-  const gefundenFuer = (id) => angebote.filter((b) => b.rueckZuId === id).length;
+  const gefundenFuer = (id) => angebote.filter((b) => b.rueckZuId === id || abAbladeort(b) === id).length;
   function rwStatus(x) {
     if (x.ok) return { text: '✓ PC sucht seit ' + new Date(x.ok).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) + ' Uhr', warn: false };
     if (Date.now() - (x.seit || 0) < 4 * 60000) return { text: '… wird an den PC geschickt', warn: false };
